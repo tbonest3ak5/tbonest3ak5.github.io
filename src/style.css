@@ -1,0 +1,265 @@
+/* The plate's colours are set on the root by the script as the views change (see plates.ts);
+   these are the first plate's, for before it runs. */
+:root {
+  --ink0: rgb(10, 11, 15);
+  --ink1: rgb(30, 33, 42);
+  --ink2: rgb(78, 84, 100);
+  --ink3: rgb(200, 205, 216);
+  --line: rgb(228, 231, 238);
+  --accent: rgb(96, 142, 255);
+  --mono: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+  --small: 500 10.5px/1 var(--mono);
+  --edge: clamp(16px, 3.6vmin, 36px); /* how far everything keeps from the edge of the page */
+  --fade: 0.7s ease;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--ink0);
+  color: var(--line);
+}
+
+#backdrop,
+#stage {
+  position: fixed;
+  inset: 0;
+  display: block;
+  width: 100vw;
+  height: 100dvh;
+}
+
+/* --- The text beside the ball ---------------------------------------------------------------- */
+
+/* On a wide screen the text takes the left of the page, beside the ball; on a tall one it takes
+   the bottom, below it. (The script sets .wide, and places the ball to match.) */
+.panel {
+  position: fixed;
+  left: var(--edge);
+  right: var(--edge);
+  bottom: calc(var(--edge) + 28px);
+  max-height: 40dvh;
+  overflow: hidden;
+  font: 400 14px/1.5 var(--mono);
+}
+
+.wide .panel {
+  right: auto;
+  bottom: auto;
+  top: 50%;
+  width: min(30vw, 380px);
+  max-height: none;
+  transform: translateY(-50%);
+}
+
+.eyebrow,
+h2 {
+  margin: 0 0 14px;
+  font: var(--small);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  opacity: 0.55;
+}
+
+h1 {
+  margin: 0 0 10px;
+  font: 400 clamp(26px, 3.4vw, 40px) / 1.05 var(--mono);
+  letter-spacing: -0.02em;
+}
+
+.lede {
+  margin: 0 0 clamp(18px, 4vh, 36px);
+  max-width: 34ch;
+  opacity: 0.75;
+}
+
+.jobs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.jobs li {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 0;
+  border-top: 1px solid color-mix(in srgb, var(--line) 14%, transparent);
+}
+
+/* Placeholder logos: a square with a letter, until there are real ones. */
+.logo {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  font: var(--small);
+  color: var(--ink0);
+  background: var(--ink3);
+}
+
+.job {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  opacity: 0.65;
+}
+
+.job b {
+  font-weight: 500;
+  font-size: 13px;
+  opacity: 1;
+  color: var(--line);
+}
+
+/* --- The index of views ---------------------------------------------------------------------- */
+
+#modes {
+  position: fixed;
+  top: var(--edge);
+  left: var(--edge);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: var(--small);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity var(--fade);
+}
+
+body:not([data-chapter='graph']) #modes {
+  opacity: 0;
+}
+
+#modes li {
+  display: flex;
+  align-items: baseline;
+  padding: 6px 0;
+  opacity: 0.4;
+  transition: opacity 0.9s ease;
+}
+
+/* The plate numeral, then a rule that lengthens and takes the accent for the current view. */
+#modes span {
+  width: 3.2em;
+  letter-spacing: 0.08em;
+}
+
+#modes li::after {
+  content: '';
+  align-self: center;
+  width: 0;
+  height: 1px;
+  margin-left: 12px;
+  background: var(--accent);
+  transition: width 0.9s ease;
+}
+
+#modes li.current {
+  opacity: 1;
+}
+
+#modes li.current::after {
+  width: 36px;
+}
+
+/* --- The scene markers ----------------------------------------------------------------------- */
+
+#chapters {
+  position: fixed;
+  right: var(--edge);
+  top: var(--edge);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+#chapters button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: var(--small);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  opacity: 0.4;
+  cursor: pointer;
+  transition: opacity 0.5s ease;
+}
+
+#chapters button:hover,
+#chapters button:focus-visible {
+  opacity: 0.75;
+}
+
+#chapters span {
+  opacity: 0.6;
+}
+
+body[data-chapter='graph'] #chapters [data-chapter='graph'],
+body[data-chapter='photos'] #chapters [data-chapter='photos'] {
+  opacity: 1;
+}
+
+/* A short rule after the current scene. */
+#chapters button::after {
+  content: '';
+  width: 0;
+  height: 1px;
+  background: var(--accent);
+  transition: width 0.6s ease;
+}
+
+body[data-chapter='graph'] #chapters [data-chapter='graph']::after,
+body[data-chapter='photos'] #chapters [data-chapter='photos']::after {
+  width: 24px;
+}
+
+/* --- Printer's marks ------------------------------------------------------------------------- */
+
+.marks {
+  pointer-events: none;
+  user-select: none;
+}
+
+.target {
+  position: fixed;
+  bottom: var(--edge);
+  left: var(--edge);
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 0.9;
+  opacity: 0.35;
+}
+
+/* A strip of the current inks, darkest to lightest, then the accent. */
+.colour-bar {
+  position: fixed;
+  right: var(--edge);
+  bottom: var(--edge);
+  display: flex;
+  outline: 1px solid color-mix(in srgb, var(--line) 30%, transparent);
+  outline-offset: 2px;
+}
+
+.colour-bar i {
+  width: 10px;
+  height: 10px;
+}
+
+.colour-bar i:nth-child(1) { background: var(--ink0); }
+.colour-bar i:nth-child(2) { background: var(--ink1); }
+.colour-bar i:nth-child(3) { background: var(--ink2); }
+.colour-bar i:nth-child(4) { background: var(--ink3); }
+.colour-bar i:nth-child(5) { background: var(--accent); }

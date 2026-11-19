@@ -1,0 +1,582 @@
+// The animation loop.
+//
+// The page has two scenes, and scrolling (or swiping, or the arrow keys) moves between them:
+// the graph, and the globe of photographs. Both live on the same ball.
+//
+// The graph is shown four ways, named by the labels in the corner, and one cycle visits them
+// all, returning to the plain spinning sphere in between:
+//
+//   sphere       the graph sits on a slowly turning sphere
+//   choose       a random edge facing us lights up; the spin coasts to a stop while the sphere
+//                swings round to hold one of the two faces beside that edge straight towards us
+//   unfold       the sphere tears open inside that face and flattens out, leaving a straight-line
+//                planar drawing with the edge on the outer face - lying flat along the bottom
+//   planar       the drawing holds while the graph changes in several places at once: edges,
+//                ears and vertices are removed or added, edges are subdivided or contracted
+//   fold         the plane wraps back onto the sphere
+//
+//   toDual       the dual graph grows: a vertex in every face, and across every edge a dual edge
+//   dual         the dual graph holds
+//   fromDual     the dual graph shrinks away again
+//
+//   toColours    the faces fade into four colours, no two neighbours alike
+//   colours      the colouring holds
+//   fromColours  the colours fade away
+//
+// The globe:
+//
+//   toGlobe      the graph fades away and the ball, still turning, becomes a globe: the axis it
+//                turns about becomes the globe's, its land appears, and a pin rises at each photograph
+//   globe        the globe turns, with a small preview beside each pin that faces us
+//   fromGlobe    back to the graph
+//
+// Each view is printed in its own plate of inks (plates.ts), and the page fades from one plate
+// to the next as the views change.
+
+import './style.css';
+import { createGraph, liveEdges, mutateMany, retarget } from './graph';
+import { type Faces, describeOnce, findFaces } from './faces';
+import { dualEdge } from './dual';
+import { fourColour } from './colouring';
+import { type Layout, layOut } from './layout';
+import { type Scene, draw } from './render';
+import { type GlobeLayer, PHOTOS, drawGlobe } from './globe';
+import { createBackdrop } from './backdrop';
+import { type View as Mode, PLATES, blendTowards, copyPlate, css } from './plates';
+import { type View, makeFrame, reach } from './view';
+import {
+  type Vec2, type Vec3, type Mat3,
+  add, angle, axisAngle, cross, normalize, rotation, multiply, transform, transpose, lerp, clamp01, smoothstep, ease, IDENTITY,
+} from './vec';
+
+type Phase =
+  | 'sphere' | 'choose' | 'unfold' | 'planar' | 'fold'
+  | 'toDual' | 'dual' | 'fromDual' | 'toColours' | 'colours' | 'fromColours'
+  | 'toGlobe' | 'globe' | 'fromGlobe';
+type Chapter = 'graph' | 'photos';
+
+const CYCLE: Phase[] = [
+  'sphere', 'choose', 'unfold', 'planar', 'fold',
+  'sphere', 'toDual', 'dual', 'fromDual',
+  'sphere', 'toColours', 'colours', 'fromColours',
+];
+const SECONDS: Record<Phase, number> = {
+  sphere: 6, choose: 2.8, unfold: 3.8, planar: 7, fold: 3.4,
+  toDual: 3.2, dual: 7, fromDual: 3.2,
+  toColours: 3, colours: 7, fromColours: 2.6,
+  toGlobe: 2.8, globe: Infinity, fromGlobe: 2.2,
+};
+/** Which view each phase belongs to: it lights that label and sets the plate. */
+const MODE: Record<Phase, Mode> = {
+  sphere: 'sphere', choose: 'sphere', unfold: 'planar', planar: 'planar', fold: 'sphere',
+  toDual: 'dual', dual: 'dual', fromDual: 'sphere',
+  toColours: 'colours', colours: 'colours', fromColours: 'sphere',
+  toGlobe: 'globe', globe: 'globe', fromGlobe: 'sphere',
+};
+
+const SPIN_AXIS = normalize([0.25, 1, 0.1]); // a globe on a tilted stand
+const SPIN_SPEED = 0.4; // radians per second
+const SPIN_UP = 2; // seconds to get up to speed
+const SPHERE_SIZE = 0.3; // radius of the sphere, as a fraction of the shorter side of the stage
+const FLAT_SIZE = 0.42; // radius of the planar drawing, likewise
+
+
+const CHANGES = [6, 7]; // each time the graph lies flat it changes in this many places (or thereabouts), all at once...
+const CHANGE_AT = 1.4; // ...this many seconds in
+const EDGE_GROW_SECONDS = 0.9;
+const GLOW_SECONDS = 1.4; // how long a changed edge takes to fade from the accent back to the line colour
+const SLIDE_SECONDS = 1.1;
+const PLATE_SECONDS = 0.9; // how quickly one plate fades into the next (the time to get most of the way)
+const BACKGROUND_BUDGET = 2; // milliseconds a frame that work done ahead of time may take
+
+// The dual and the colours arrive as a sweep that starts on the side facing us and travels round
+// to the back. SPREAD is how long the sweep takes to get there, compared with how long it takes
+// to pass over any one place.
+const SPREAD = 1;
+
+const canvas = document.getElementById('stage') as HTMLCanvasElement;
+const ctx = canvas.getContext('2d')!;
+const backdrop = createBackdrop(document.getElementById('backdrop') as HTMLCanvasElement);
+const labels = [...document.querySelectorAll<HTMLElement>('#modes li')];
+
+const graph = createGraph();
+const middles = graph.edges.map(([a, b]) => normalize(add(graph.points[a], graph.points[b])));
+const view: View = { rot: IDENTITY, frame: makeFrame([0, 0, 1]), unfold: 0, scale: 1, cx: 0, cy: 0 };
+const scene: Scene = {
+  graph,
+  view,
+  plate: copyPlate(PLATES.sphere),
+  flat: graph.points.map((): Vec2 => [0, 0]),
+  grow: new Float32Array(graph.edges.length), // starts at 0, so the graph draws itself in
+  fresh: new Float32Array(graph.edges.length),
+  pulls: new Map(),
+  chosenEdge: -1,
+  highlight: 0,
+  dual: null,
+  colours: null,
+  fade: 1,
+};
+const globe: GlobeLayer = { show: 0, rise: new Float32Array(PHOTOS.length), frame: IDENTITY, previews: [] };
+const pointer = { x: 0, y: 0, strength: 0, active: false };
+
+let chapter: Chapter = 'graph'; // the scene asked for
+let step = 0; // where we are in the graph's cycle
+let phase: Phase = CYCLE[0];
+let clock = 0; // seconds since the phase began
+let time = 0; // seconds since the page loaded
+let spinning = 0; // 0..1: how far the spin has got up to speed
+let layout: Layout | null = null;
+let changed = false; // whether the graph has had its changes this time it lies flat
+let graphVersion = 0; // goes up with every change to the graph
+let turn: { from: Mat3; axis: Vec3; angle: number } = { from: IDENTITY, axis: [1, 0, 0], angle: 0 };
+let foldFrom = 1; // how far unfolded the drawing was when it began to fold up
+let seed: Vec3 = [0, 0, 1]; // where the current sweep started
+
+// --- Work done ahead of time ---------------------------------------------------------------------
+// Working out the dual takes a few milliseconds - too long for one frame on a slow phone. So
+// while the sphere turns it is worked out a little each frame, ready for when it is needed.
+
+let ahead: { version: number; faces: Faces; curves: (Vec3[] | null)[] } | null = null;
+let job: Generator<void, void> | null = null;
+
+function* prepareDual(): Generator<void, void> {
+  const version = graphVersion;
+  for (const face of findFaces(graph)!.list) {
+    describeOnce(graph, face.triangles, true); // kept, so the findFaces below is quick
+    yield;
+  }
+  const faces = findFaces(graph, true)!;
+  const curves: (Vec3[] | null)[] = [];
+  for (let e = 0; e < graph.edges.length; e++) {
+    curves.push(dualEdge(graph, faces, e));
+    if (e % 6 === 5) yield;
+  }
+  ahead = { version, faces, curves };
+}
+
+function workAhead(): void {
+  const start = performance.now();
+  while (job && performance.now() - start < BACKGROUND_BUDGET) {
+    if (job.next().done) job = null;
+  }
+}
+
+/** The faces and the dual, from the work done ahead if that is still up to date. */
+function dualNow(): { faces: Faces; curves: (Vec3[] | null)[] } {
+  if (ahead?.version !== graphVersion) {
+    job = prepareDual();
+    while (job && !job.next().done);
+    job = null;
+  }
+  return ahead!;
+}
+
+// --- The phases ----------------------------------------------------------------------------------
+
+function enter(next: Phase): void {
+  phase = next;
+  clock = 0;
+  labels.forEach((label) => label.classList.toggle('current', label.dataset.mode === MODE[phase]));
+
+  if (phase === 'sphere') {
+    view.unfold = 0;
+    scene.highlight = 0;
+    scene.dual = null;
+    scene.colours = null;
+    if (ahead?.version !== graphVersion) job = prepareDual();
+  } else if (phase === 'choose') {
+    chooseEdge();
+  } else if (phase === 'unfold') {
+    view.rot = presenting(1);
+    spinning = 0;
+  } else if (phase === 'planar') {
+    view.unfold = 1;
+    changed = false;
+    retarget(graph); // each time, the changes steer towards a different size of graph
+  } else if (phase === 'fold') {
+    foldFrom = view.unfold;
+    scene.highlight = 0;
+  } else if (phase === 'toDual') {
+    const { faces, curves } = dualNow();
+    scene.dual = {
+      curves,
+      centres: faces.list.map((face) => face.centre),
+      sides: faces.list.map((face) => face.sides),
+      grow: new Float32Array(graph.edges.length),
+      show: new Float32Array(faces.list.length),
+    };
+  } else if (phase === 'dual') {
+    scene.dual!.grow.fill(1);
+    scene.dual!.show.fill(1);
+  } else if (phase === 'toColours') {
+    const { faces } = dualNow();
+    scene.colours = { faces, colour: fourColour(graph, faces), show: new Float32Array(faces.list.length) };
+  } else if (phase === 'colours') {
+    scene.colours!.show.fill(1);
+  } else if (phase === 'toGlobe') {
+    // The globe's north is wherever the axis the ball turns about comes out of it now, so that
+    // it carries on turning just as it was - but now about its own axis, like a globe on a desk.
+    const north = transform(transpose(view.rot), SPIN_AXIS);
+    const axis = cross([0, 1, 0], north);
+    globe.frame = rotation(Math.hypot(...axis) > 1e-6 ? normalize(axis) : [1, 0, 0], angle([0, 1, 0], north));
+  }
+
+  // A sweep starts from the point of the sphere nearest to us.
+  seed = [view.rot[6], view.rot[7], view.rot[8]];
+}
+
+/** What comes after the current phase. */
+function nextPhase(): void {
+  if (phase === 'toGlobe') return enter('globe');
+  if (phase === 'fromGlobe' || (phase === 'fold' && chapter === 'graph' && CYCLE[step] !== 'fold')) {
+    step = 0;
+    return enter('sphere');
+  }
+  if (phase === 'fold' && chapter === 'photos') return enter('toGlobe');
+  step = (step + 1) % CYCLE.length;
+  enter(CYCLE[step]);
+}
+
+/** Move to the other scene, from wherever we are. */
+function goTo(next: Chapter): void {
+  if (next === chapter) return;
+  chapter = next;
+  document.body.dataset.chapter = next;
+  if (next === 'photos') {
+    // An open drawing folds up first; the sphere then becomes the globe.
+    if (phase === 'unfold' || phase === 'planar') enter('fold');
+    else if (phase !== 'fold' && phase !== 'toGlobe' && phase !== 'globe') enter('toGlobe');
+  } else if (phase === 'toGlobe' || phase === 'globe') {
+    enter('fromGlobe');
+  }
+}
+
+/**
+ * Pick a random edge to put on the outer face, and work out the drawing it leads to. The edge
+ * comes from the ones facing us - both now, as it lights up, and where the spin will leave the
+ * sphere once it has coasted to a stop, which is when the unfolding begins.
+ */
+function chooseEdge(): void {
+  const atRest = multiply(rotation(SPIN_AXIS, SPIN_SPEED * SECONDS.choose * coasted(1)), view.rot);
+  const towardsUs = (rot: Mat3, e: number) => transform(rot, middles[e])[2];
+  const live = liveEdges(graph);
+  const inFront = live.filter((e) => towardsUs(view.rot, e) > 0.3 && towardsUs(atRest, e) > 0.6);
+  const chosen = inFront.length
+    ? inFront[Math.floor(Math.random() * inFront.length)]
+    : live.reduce((best, e) => (towardsUs(atRest, e) > towardsUs(atRest, best) ? e : best));
+  scene.chosenEdge = chosen;
+
+  layout = layOut(graph, chosen);
+  view.frame = layout.frame;
+  scene.flat = layout.flat;
+
+  // Where the sphere should end up: first turned the shortest way to bring the place where it
+  // will open straight towards the camera...
+  const pole = transform(atRest, layout.frame.pole);
+  const towardsCamera = cross(pole, [0, 0, 1]);
+  let target = multiply(
+    rotation(Math.hypot(...towardsCamera) > 1e-6 ? normalize(towardsCamera) : [1, 0, 0], angle(pole, [0, 0, 1])),
+    atRest,
+  );
+  // ...then rolled about the line of sight so that, once flat, the chosen edge - one side of
+  // the outer polygon - lies level along the bottom.
+  const [u, v] = graph.edges[chosen];
+  const { e1, e2 } = layout.frame;
+  const [fx, fy] = [0, 1].map((i) => (layout!.flat[u][i] + layout!.flat[v][i]) / 2);
+  const side = transform(target, add([e1[0] * fx, e1[1] * fx, e1[2] * fx], [e2[0] * fy, e2[1] * fy, e2[2] * fy]));
+  target = multiply(rotation([0, 0, 1], -Math.PI / 2 - Math.atan2(side[1], side[0])), target);
+
+  // On top of the coasting spin, the sphere turns by whatever takes it from there to here.
+  turn = { from: view.rot, ...axisAngle(multiply(target, transpose(atRest))) };
+}
+
+/** How far the spin has carried the sphere, a fraction t of the way through coasting to a stop (in units of speed x duration). */
+const coasted = (t: number): number => (t < 0.5 ? t - t ** 4 : 0.5 - (1 - t) ** 4); // the integral of 1 - ease(t)
+
+/** The sphere's orientation a fraction t of the way through the choose phase. */
+function presenting(t: number): Mat3 {
+  const spun = multiply(rotation(SPIN_AXIS, SPIN_SPEED * SECONDS.choose * coasted(t)), turn.from);
+  return multiply(rotation(turn.axis, turn.angle * ease(t)), spun);
+}
+
+/** How far a sweep has got at point p of the sphere (0..1), when the sweep as a whole is a fraction t done. */
+const sweep = (p: Vec3, t: number): number => clamp01(t * (1 + SPREAD) - (SPREAD * angle(p, seed)) / Math.PI);
+
+/**
+ * The graph changes in several places at once while it lies flat (see mutateMany in graph.ts).
+ * Working out a change takes a couple of milliseconds, so they are worked out one a frame -
+ * a few hundredths of a second apart, which looks like all at once.
+ */
+function* changeGraph(): Generator<void, void> {
+  const count = CHANGES[0] + Math.floor(Math.random() * (CHANGES[1] - CHANGES[0] + 1));
+  for (const { slide } of mutateMany(graph, layout!, scene.chosenEdge, count)) {
+    graphVersion++;
+    if (slide) {
+      // A vertex slides out of place (subdividing, splitting) or into it (smoothing, contracting).
+      const out = slide.kind === 'subdivide' || slide.kind === 'split';
+      scene.pulls.set(slide.vertex, {
+        anchor: slide.anchor,
+        amount: out ? 0 : 1,
+        direction: out ? 1 : -1,
+        merged: slide.merged,
+        spread: slide.spread,
+      });
+    } // (edges switched on or off simply grow in or shrink away)
+    yield;
+  }
+}
+let changing: Generator<void, void> | null = null;
+
+function update(dt: number): void {
+  time += dt;
+  clock += dt;
+  if (clock >= SECONDS[phase]) nextPhase();
+  const t = clock / SECONDS[phase];
+
+  if (phase === 'choose') {
+    view.rot = presenting(t);
+    scene.highlight = ease(clamp01(t / 0.5));
+  } else if (phase === 'unfold') {
+    view.unfold = ease(t);
+  } else if (phase === 'planar') {
+    if (!changed && clock >= CHANGE_AT) {
+      changing = changeGraph();
+      changed = true;
+    }
+    if (changing?.next().done) changing = null;
+    // The highlight has done its job, and is gone before the drawing folds up again.
+    scene.highlight = 1 - smoothstep(SECONDS.planar - 1.6, SECONDS.planar - 0.3, clock);
+  } else if (phase === 'fold') {
+    view.unfold = foldFrom * (1 - ease(t));
+  } else {
+    // Everything else happens on the turning sphere (or globe).
+    spinning = Math.min(1, spinning + dt / SPIN_UP);
+    view.rot = multiply(rotation(SPIN_AXIS, SPIN_SPEED * ease(spinning) * dt), view.rot);
+  }
+
+  // The graph and the globe hand the ball over to each other: one fades out, then the other in.
+  const onGlobe = phase === 'toGlobe' || phase === 'globe';
+  scene.fade = clamp01(scene.fade + (onGlobe ? -dt / 0.9 : globe.show < 0.3 ? dt / 1.2 : 0));
+  globe.show = clamp01(globe.show + (onGlobe ? (scene.fade < 0.4 ? dt / 1.4 : 0) : -dt / 0.8));
+  globe.rise.forEach((_, i) => (globe.rise[i] = smoothstep(0.45 + 0.04 * i, 0.75 + 0.04 * i, globe.show)));
+
+  const { dual, colours } = scene;
+  if (dual && (phase === 'toDual' || phase === 'fromDual')) {
+    // Dual edges grow out from the middle as the sweep passes, and shrink back the same way.
+    dual.grow.forEach((_, e) => {
+      const passed = ease(sweep(middles[e], t));
+      dual.grow[e] = phase === 'toDual' ? passed : 1 - passed;
+    });
+    // A dual vertex appears the moment its first edge reaches it, and goes the moment its last
+    // edge starts to leave, so it is never seen on its own.
+    dual.sides.forEach((sides, f) => {
+      const distances = sides.map((side) => angle(middles[side], seed) / Math.PI);
+      if (phase === 'toDual') {
+        const arrival = (1 + SPREAD * Math.min(...distances)) / (1 + SPREAD); // when sweep() reaches 1 there
+        dual.show[f] = smoothstep(arrival - 0.02, arrival + 0.05, t);
+      } else {
+        const departure = (SPREAD * Math.max(...distances)) / (1 + SPREAD); // when sweep() leaves 0 there
+        dual.show[f] = 1 - smoothstep(departure, departure + 0.05, t);
+      }
+    });
+  }
+  if (colours && (phase === 'toColours' || phase === 'fromColours')) {
+    // Likewise each face's colour fades in, and out again.
+    colours.faces.list.forEach((face, f) => {
+      const passed = ease(sweep(face.centre, t));
+      colours.show[f] = phase === 'toColours' ? passed : 1 - passed;
+    });
+  }
+
+  // Edges that were switched on or off grow in or shrink away. An edge glows while it is
+  // changing and for a moment afterwards.
+  for (let e = 0; e < scene.grow.length; e++) {
+    const growth = (graph.on[e] ? 1 : -1) * (dt / EDGE_GROW_SECONDS);
+    scene.grow[e] = clamp01(scene.grow[e] + growth);
+    const changing = scene.grow[e] > 0 && scene.grow[e] < 1;
+    scene.fresh[e] = changing ? 1 : clamp01(scene.fresh[e] - dt / GLOW_SECONDS);
+  }
+  // Sliding vertices. While a vertex is out (or on its way), its own edges are drawn in full
+  // and the ones it merges into are not; once it has slid in, the other way round.
+  for (const [vertex, pull] of scene.pulls) {
+    pull.amount += (pull.direction * dt) / SLIDE_SECONDS;
+    const done = pull.direction > 0 ? pull.amount >= 1 : pull.amount <= 0;
+    const spread = pull.direction > 0 || !done;
+    for (const e of pull.merged) scene.grow[e] = spread ? 0 : 1;
+    for (const e of pull.spread) scene.grow[e] = spread ? 1 : 0;
+    for (const e of [...pull.merged, ...pull.spread]) scene.fresh[e] = 1;
+    if (done) scene.pulls.delete(vertex);
+  }
+
+  blendTowards(scene.plate, PLATES[MODE[phase]], 1 - Math.exp(-dt / PLATE_SECONDS));
+  pointer.strength += ((pointer.active ? 1 : 0) - pointer.strength) * Math.min(1, dt * 3);
+  workAhead();
+}
+
+// --- Drawing -------------------------------------------------------------------------------------
+
+/**
+ * Where the ball goes. On a wide screen it sits on the right, leaving the left for the text;
+ * on a tall one it sits at the top, with the text below.
+ */
+function stageFor(width: number, height: number) {
+  const wide = width >= 760 && width > height * 1.1;
+  return wide
+    ? { wide, x: width * 0.36, y: 0, w: width * 0.64, h: height }
+    : { wide, x: 0, y: 0, w: width, h: height * 0.56 };
+}
+
+// On a slow device the backdrop is drawn at a lower resolution: it is the part that grows with
+// the size of the screen. `quality` steps down if frames keep taking too long.
+let quality = 1;
+let slowFrames = 0;
+function watchFrameTime(dt: number): void {
+  if (document.visibilityState !== 'visible' || dt > 0.1) return; // ignore pauses
+  slowFrames = dt > 1 / 40 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
+  if (slowFrames > 90 && quality > 0.5) {
+    quality -= 0.25;
+    slowFrames = 0;
+  }
+}
+
+function frame(now: number): void {
+  const dt = (now - lastFrame) / 1000;
+  lastFrame = now;
+  watchFrameTime(dt);
+  update(Math.min(0.05, dt));
+  render();
+  requestAnimationFrame(frame);
+}
+
+function render(): void {
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  resize(pixelRatio);
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const stage = stageFor(width, height);
+  document.body.classList.toggle('wide', stage.wide);
+  const size = Math.min(stage.w, stage.h);
+
+  // Keep the surface in frame: it reaches out to pi on the sphere, to the outer face once flat.
+  const rim = lerp(Math.PI, layout ? layout.radius : Math.PI, view.unfold);
+  view.scale = (lerp(SPHERE_SIZE, FLAT_SIZE, view.unfold) * size) / reach(view.unfold, rim);
+  view.cx = stage.x + stage.w / 2;
+  view.cy = stage.y + stage.h / 2;
+
+  // The light on the ball leans a little towards the pointer.
+  const lean = pointer.strength * 1.4;
+  const light: [number, number] = [
+    -0.55 + (lean * (pointer.x - view.cx)) / size,
+    0.6 - (lean * (pointer.y - view.cy)) / size,
+  ];
+  if (backdrop) {
+    backdrop({
+      width,
+      height,
+      pixelRatio: pixelRatio * quality,
+      time,
+      plate: scene.plate,
+      ball: { x: view.cx, y: view.cy, scale: view.scale, show: 1 - smoothstep(0, 0.3, view.unfold) },
+      globe: { show: globe.show, turn: multiply(view.rot, globe.frame) },
+      light,
+      stage: view.unfold,
+    });
+  }
+  showPlate();
+
+  ctx.clearRect(0, 0, width, height);
+  if (scene.fade > 0) draw(ctx, scene, size);
+  if (globe.show > 0) drawGlobe(ctx, view, scene.plate, globe, Math.max(2.4, Math.min(3.8, size * 0.004)));
+}
+
+/** Hand the plate's colours to the page around the canvas (the text and printer's marks). */
+let shownPlate = '';
+function showPlate(): void {
+  const { inks, line, accent } = scene.plate;
+  const values = [...inks.map((ink) => css(ink)), css(line), css(accent)];
+  const key = values.join();
+  if (key === shownPlate) return;
+  shownPlate = key;
+  const style = document.documentElement.style;
+  values.forEach((value, i) => style.setProperty(['--ink0', '--ink1', '--ink2', '--ink3', '--line', '--accent'][i], value));
+}
+
+/**
+ * Match the canvas to its size on screen, in device pixels. Checked every frame, since the
+ * pixel density can change (dragging the window to another screen, zooming) without a resize.
+ */
+function resize(pixelRatio: number): void {
+  const width = Math.round(canvas.clientWidth * pixelRatio);
+  const height = Math.round(canvas.clientHeight * pixelRatio);
+  if (canvas.width === width && canvas.height === height) return;
+  canvas.width = width; // (this also resets the drawing state)
+  canvas.height = height;
+  ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+}
+
+// --- Input ---------------------------------------------------------------------------------------
+// The page itself does not scroll. Scrolling, swiping up or down, the arrow and page keys, and
+// the scene markers all move between the two scenes.
+
+window.addEventListener('pointermove', (event) => {
+  pointer.x = event.clientX;
+  pointer.y = event.clientY;
+  pointer.active = true;
+});
+document.documentElement.addEventListener('pointerleave', () => (pointer.active = false));
+
+let scrolled = 0; // scrolling builds up until it is enough to move...
+let restUntil = 0; // ...and is then ignored for a moment, so one flick moves one scene
+window.addEventListener(
+  'wheel',
+  (event) => {
+    event.preventDefault();
+    if (performance.now() < restUntil) return;
+    scrolled += event.deltaY;
+    if (Math.abs(scrolled) < 60) return;
+    goTo(scrolled > 0 ? 'photos' : 'graph');
+    scrolled = 0;
+    restUntil = performance.now() + 900;
+  },
+  { passive: false },
+);
+
+let touchStart = 0;
+window.addEventListener('touchstart', (event) => (touchStart = event.touches[0].clientY), { passive: true });
+window.addEventListener('touchend', (event) => {
+  const moved = touchStart - event.changedTouches[0].clientY;
+  if (Math.abs(moved) > 50) goTo(moved > 0 ? 'photos' : 'graph');
+});
+
+window.addEventListener('keydown', (event) => {
+  if (['ArrowDown', 'PageDown'].includes(event.key)) goTo('photos');
+  if (['ArrowUp', 'PageUp'].includes(event.key)) goTo('graph');
+});
+
+document.querySelectorAll<HTMLButtonElement>('#chapters button').forEach((button) =>
+  button.addEventListener('click', () => goTo(button.dataset.chapter as Chapter)),
+);
+
+// --- In development, the state can be poked at from the browser console --------------------------
+// debug.advance(2) runs the animation forward two seconds; debug.to('planar') runs it to the next
+// planar phase; debug.selfTest() puts random graphs through many rounds and checks that nothing
+// ever crosses.
+if (import.meta.env.DEV) {
+  const advance = (seconds: number) => {
+    for (let elapsed = 0; elapsed < seconds; elapsed += 1 / 60) update(1 / 60);
+    render();
+  };
+  const to = (target: Phase, extra = 0) => {
+    for (let steps = 0; (phase !== target || steps === 0) && steps < 12000; steps++) update(1 / 60);
+    advance(extra);
+  };
+  const selfTest = (graphs?: number, rounds?: number) => import('./selftest').then((test) => test.selfTest(graphs, rounds));
+  Object.assign(window, {
+    debug: { scene, globe, advance, to, goTo, selfTest, layout: () => layout, phase: () => phase, clock: () => clock },
+  });
+}
+
+document.body.dataset.chapter = chapter;
+enter(phase);
+let lastFrame = performance.now();
+requestAnimationFrame(frame);

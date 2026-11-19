@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Portfolio</title>
+  </head>
+  <body>
+    <!-- The halftone backdrop (WebGL), and the drawing over it (2D). -->
+    <canvas id="backdrop" aria-hidden="true"></canvas>
+    <canvas id="stage" aria-label="A planar graph on a spinning sphere. It unfolds into a flat drawing, turns into its dual graph, and has its faces coloured with four colours."></canvas>
+
+    <!-- The text beside the ball, the same in both scenes. Everything here is a placeholder. -->
+    <main>
+      <section class="panel">
+        <p class="eyebrow">Portfolio &middot; 2026</p>
+        <h1>Your Name</h1>
+        <p class="lede">Software engineer. Fond of geometry, graphs and photographs.</p>
+
+        <h2>Experience</h2>
+        <ul class="jobs">
+          <li><span class="logo">A</span><span class="job"><b>Software Engineer</b>Company A &middot; 2024&ndash;now</span></li>
+          <li><span class="logo">B</span><span class="job"><b>Software Engineering Intern</b>Company B &middot; 2023</span></li>
+          <li><span class="logo">C</span><span class="job"><b>Research Assistant</b>University C &middot; 2022</span></li>
+        </ul>
+      </section>
+    </main>
+
+    <!-- The four views of the graph, as the plates of a print. The script lights up the current one. -->
+    <ol id="modes" aria-hidden="true">
+      <li data-mode="planar"><span>I</span>Planar embedding</li>
+      <li data-mode="sphere"><span>II</span>Sphere projection</li>
+      <li data-mode="dual"><span>III</span>Dual graph</li>
+      <li data-mode="colours"><span>IV</span>Four colouring</li>
+    </ol>
+
+    <!-- The two scenes. Scrolling moves between them too. -->
+    <nav id="chapters" aria-label="Scenes">
+      <button data-chapter="graph"><span>01</span>Graphs</button>
+      <button data-chapter="photos"><span>02</span>Photographs</button>
+    </nav>
+
+    <!-- Printer's marks: a registration target, and a colour bar of the current inks. -->
+    <div class="marks" aria-hidden="true">
+      <svg class="target" viewBox="-12 -12 24 24"><circle r="6" /><path d="M-11 0H11M0-11V11" /></svg>
+      <div class="colour-bar"><i></i><i></i><i></i><i></i><i></i></div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
