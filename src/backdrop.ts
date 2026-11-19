@@ -47,6 +47,8 @@ export interface BackdropFrame {
 export type Backdrop = (frame: BackdropFrame) => number;
 
 const FADE_IN = 2; // seconds for the map, or the Earth's photograph, to fade in once it has loaded
+const EARTH_PHOTO = 'earth/blue-marble.jpg'; // NASA's Blue Marble...
+const EARTH_PHOTO_WIDTH = 2048; // ...and its width in pixels
 
 const DOT_PITCH = 5; // CSS pixels between neighbouring halftone dots
 
@@ -55,14 +57,18 @@ attribute vec2 corner;
 void main() { gl_Position = vec4(corner, 0.0, 1.0); }
 `;
 
-// The contour lines need to know how fast the flow changes from one pixel to the next, which
-// WebGL 1 offers as an extension. (Nearly every device has it; without it there are no contours.)
-const FRAGMENT = (derivatives: boolean) => `
+// Two things WebGL 1 offers only as extensions, which nearly every device has: knowing how fast
+// a value changes from one pixel to the next (for the contour lines), and choosing how blurred a
+// copy of a picture to read (for printing the globe dot by dot). Without them, there are no
+// contour lines, and the globe is printed pixel by pixel.
+const FRAGMENT = (derivatives: boolean, textureLod: boolean) => `
 ${derivatives ? '#extension GL_OES_standard_derivatives : enable\n#define CONTOURS' : ''}
+${textureLod ? '#extension GL_EXT_shader_texture_lod : enable\n#define CELL_LOOKUP' : ''}
 precision highp float;
 
 const float CAMERA = 7.0;  // the camera's distance from the centre of the sphere, in its radii (as in view.ts)
 const float PI = 3.14159265;
+const float EARTH_TEXELS = ${EARTH_PHOTO_WIDTH.toFixed(1)}; // the photograph's width in pixels
 
 uniform vec2 size;         // device pixels
 uniform float pitch;       // device pixels between dots
@@ -112,6 +118,38 @@ vec3 inks(float x) {
   vec3 c = mix(ink0, ink1, clamp(x, 0.0, 1.0));
   c = mix(c, ink2, clamp(x - 1.0, 0.0, 1.0));
   return mix(c, ink3, clamp(x - 2.0, 0.0, 1.0));
+}
+
+// The Earth's colour, lit like the ball, under a point of the screen (device pixels): followed
+// along the camera's ray to the sphere, turned into longitude and latitude, and looked up in the
+// photograph - averaged, where the extension allows, over the patch of ground one halftone cell
+// covers, and blurred blurMore steps further still (each step halves the detail). (Points
+// just past the rim take the rim's colour, so that cells along it are whole.)
+vec3 earthUnder(vec2 at, float blurMore) {
+  vec2 s = (at - ball.xy) / ball.z;
+  float outline = CAMERA / sqrt(CAMERA * CAMERA - 1.0);
+  s *= min(1.0, 0.999 * outline / max(length(s), 1e-6));
+  vec3 ray = normalize(vec3(s, -CAMERA));
+  float b = CAMERA * ray.z;
+  float t0 = -b - sqrt(max(0.0, b * b - CAMERA * CAMERA + 1.0));
+  vec3 n = normalize(vec3(0.0, 0.0, CAMERA) + t0 * ray);
+
+  vec3 towardsLight = normalize(vec3(light, 0.8));
+  float lambert = max(dot(n, towardsLight), 0.0);
+  float rim = pow(1.0 - max(n.z, 0.0), 2.5);
+  float shine = pow(max(dot(reflect(-towardsLight, n), vec3(0.0, 0.0, 1.0)), 0.0), 28.0);
+
+  vec3 g = toGlobe * n;
+  vec2 where = vec2(atan(g.x, g.z) / (2.0 * PI) + 0.5, 0.5 - asin(clamp(g.y, -1.0, 1.0)) / PI);
+#ifdef CELL_LOOKUP
+  // How many of the photograph's pixels a cell spans: a cell is pitch / ball.z of the sphere's
+  // radius across, and more towards the rim, where the ground is seen at a slant.
+  float texels = (EARTH_TEXELS / (2.0 * PI)) * (pitch / ball.z) / max(n.z, 0.15);
+  vec3 photo = texture2DLodEXT(earthPhoto, where, log2(max(texels, 1.0)) + blurMore).rgb;
+#else
+  vec3 photo = texture2D(earthPhoto, where, 2.0 + blurMore).rgb;
+#endif
+  return photo * (0.25 + 0.75 * lambert) + 0.07 * rim * vec3(0.5, 0.7, 1.0) + 0.08 * shine;
 }
 
 void main() {
@@ -214,27 +252,8 @@ void main() {
   float shine = pow(max(dot(reflect(-towardsLight, normal), vec3(0.0, 0.0, 1.0)), 0.0), 28.0);
   float ballBright = 0.08 + 0.34 * lambert + 0.12 * rim * (0.35 + 0.65 * (1.0 - lambert)) + 0.12 * shine;
 
-  // The globe: the Earth in its own colours, from a photograph (NASA's Blue Marble), lit like
-  // the ball. It is looked up by longitude and latitude. Where the photograph's two edges meet,
-  // the longitude jumps from one side to the other, which would make the graphics card take
-  // its blurriest copy along that line and leave a seam; so it is looked up a second way too,
-  // with the jump on the far side of the globe, and whichever of the two is smooth here is used.
-  // (This is worked out for every pixel, on the ball or not: the graphics card can only tell how
-  // fast a lookup changes when all its neighbours take part.)
-  vec3 g = toGlobe * normal;
-  float across = atan(g.x, g.z) / (2.0 * PI);
-  vec2 where = vec2(across + 0.5, 0.5 - asin(clamp(g.y, -1.0, 1.0)) / PI);
-#ifdef CONTOURS
-  where.x = fwidth(across + 0.5) <= fwidth(fract(across + 1.0)) ? across + 0.5 : fract(across + 1.0);
-#endif
-  vec3 photo = texture2D(earthPhoto, where).rgb;
-  vec3 earthLit = photo * (0.2 + 1.0 * lambert) + 0.07 * rim * vec3(0.5, 0.7, 1.0) + 0.12 * shine;
-  float photoShow = globeShow * earthShow * onBall;
-
   float halo = ballShow * 0.06 * exp(-max(length(s) - outline, 0.0) * 4.0) * step(outline, length(s));
   bright = mix(bright + halo, ballBright, onBall);
-  // On the globe, the dots follow the photograph's brightness.
-  bright = mix(bright, dot(earthLit, vec3(0.3, 0.59, 0.11)) * 1.2, photoShow);
 
   // The halftone screen. Each dot is a touch lighter than the ink around it.
   vec2 g2 = mat2(0.7071, 0.7071, -0.7071, 0.7071) * pixel / pitch;
@@ -244,9 +263,28 @@ void main() {
   float blur = 0.8 / pitch;
   float inDot = 1.0 - smoothstep(radius - blur, radius + blur, length(cell2));
   vec3 colour = mix(inks(tone - 0.08), inks(tone + 0.1), inDot);
-  // ...and on the globe, both the dots and the ground between them take the photograph's colours.
-  vec3 earthPrint = mix(earthLit * 0.55, min(earthLit * 1.35, vec3(1.0)), inDot);
-  colour = mix(colour, earthPrint, photoShow);
+
+  // The globe, printed as a real screen prints a photograph: each dot takes the colour of the
+  // patch of the Earth under its cell, averaged over that patch, and is one clean round dot of
+  // that colour, sized by its brightness. (Worked out pixel by pixel instead, the photograph's
+  // fine detail would make each dot ragged, and the raggedness crawl as the globe turns.)
+  float photoShow = globeShow * earthShow * onBall;
+  if (globeShow > 0.0) {
+#ifdef CELL_LOOKUP
+    vec2 middle = mat2(0.7071, -0.7071, 0.7071, 0.7071) * ((floor(g2) + 0.5) * pitch); // the cell's middle, in pixels
+#else
+    vec2 middle = pixel; // (without the extension, the best that can be done is pixel by pixel)
+#endif
+    vec3 earth = earthUnder(middle, 0.0);
+    // (Every dot keeps some size, so the dark seas still show their blue.)
+    float earthRadius = 0.6 * sqrt(0.15 + 0.85 * clamp(dot(earth, vec3(0.3, 0.59, 0.11)) * 1.3, 0.0, 1.0));
+    float inEarthDot = 1.0 - smoothstep(earthRadius - blur, earthRadius + blur, length(cell2));
+    // The paper between the dots is one smooth, dim tone (the photograph, much blurred, looked up
+    // for every pixel): giving it each cell's colour too would show up the cells as a grid of
+    // little squares.
+    vec3 paper = earthUnder(pixel, 3.0) * 0.42;
+    colour = mix(colour, mix(paper, min(earth * 1.15, vec3(1.0)), inEarthDot), photoShow);
+  }
 
   // Off the ball: the contour lines, faint, and the accent ink's own screen.
   float open = (1.0 - onBall) * (1.0 - 0.85 * calm) * (1.0 - 0.8 * hush);
@@ -278,7 +316,8 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
   };
   const program = gl.createProgram()!;
   gl.attachShader(program, compile(gl.VERTEX_SHADER, VERTEX));
-  gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAGMENT(gl.getExtension('OES_standard_derivatives') !== null)));
+  const has = (name: string) => gl.getExtension(name) !== null;
+  gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAGMENT(has('OES_standard_derivatives'), has('EXT_shader_texture_lod'))));
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? 'program');
   gl.useProgram(program);
@@ -344,7 +383,7 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
 
   // The Earth's photograph: smoothed, with smaller copies for when it is shown small, and
   // wrapping round from east to west. (Its sides are powers of two, which WebGL 1 needs for both.)
-  const earthShown = load(0, 'earth/blue-marble.jpg', (image) => {
+  const earthShown = load(0, EARTH_PHOTO, (image) => {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, image);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -368,7 +407,9 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
     }
     gl.viewport(0, 0, w, h);
     gl.uniform2f(at.size, w, h);
-    gl.uniform1f(at.pitch, DOT_PITCH * pixelRatio);
+    // (When a slow device draws the backdrop at a lower resolution, the dots grow rather than
+    // shrink below four pixels apart, where they would break up into specks.)
+    gl.uniform1f(at.pitch, Math.max(4, DOT_PITCH * pixelRatio));
     gl.uniform1f(at.time, time);
     plate.inks.forEach((ink, i) => gl.uniform3f(at.inks[i], ink[0] / 255, ink[1] / 255, ink[2] / 255));
     gl.uniform3f(at.accent, plate.accent[0] / 255, plate.accent[1] / 255, plate.accent[2] / 255);

@@ -1,13 +1,17 @@
 // The map behind everything: the tour the view takes over it, and its summits.
 //
-// The view follows a planned loop over the main peaks of the White Mountains, as if flying from
-// summit to summit: down the Presidential Range, over the Willey Range to Carrigain, across the
-// Bonds to Franconia Ridge, back by Garfield, the Twins and Hale, round the northern
-// Presidentials and the Carters, and home to Washington. It slows over each peak and moves on
-// between them. The peak it is passing over is held where the page is clearest - away from the
-// ball, the text and the edges - so there is always a summit or two to see. The summits are
-// marked faintly, with their names and heights, as a map would mark them: something to notice,
-// not to read.
+// The view follows a planned loop over the main peaks of the White Mountains, as if flying over
+// them, never stopping: down the Presidential Range, round the Carters, over the Willey Range,
+// the Twins and Franconia Ridge, across the Bonds to Carrigain and back. The point of the route
+// it is passing over is held where the page is clearest - away from the ball (at its largest, so
+// that the map keeps its own course whatever the drawing does), the text and the edges.
+//
+// So that there is nearly always a summit to see, the tour is planned for the page it is on:
+// for each stretch of the route we work out whether any summit would be in a clear part of the
+// page, and the tour goes unhurried where one would and quicker where none would, blending
+// smoothly between the two. The summits are marked faintly, with their names and heights, as a
+// map would mark them - something to notice, not to read - each name on whichever side of its
+// mark has room.
 
 import { type Summit, SUMMITS, TERRAIN } from './terrain-data';
 import { type Colour, css } from './plates';
@@ -27,52 +31,79 @@ export interface Obstacles {
   boxes: { x: number; y: number; width: number; height: number }[];
 }
 
+type Side = 'left' | 'right';
+
 const ACROSS = 7000; // metres of ground across the shorter side of the page
-// The stops, close enough together (mostly a few kilometres) that some summit is always near.
+// The peaks the route passes over, in order. The peaks of the White Mountains fall in two
+// groups - the Presidentials and Carters in the east, the Twins, Franconia Ridge and the Bonds in
+// the west - so the route follows the ridges of each, crossing between them by the Willey Range
+// on the way out and back. (A few peaks are passed twice.)
 const ROUTE = [
-  'Mt Washington', 'Mt Monroe', 'Mt Eisenhower', 'Mt Pierce', 'Mt Tom', 'Mt Field', 'Mt Willey',
-  'Mt Carrigain', 'Mt Hancock', 'Bondcliff', 'Mt Bond', 'Mt Flume', 'Mt Liberty', 'Mt Lincoln',
-  'Mt Lafayette', 'Mt Garfield', 'Galehead Mtn', 'South Twin', 'North Twin', 'Mt Hale',
-  'Mt Jefferson', 'Mt Adams', 'Mt Madison', 'Carter Dome', 'Wildcat A',
+  'Mt Washington', 'Mt Jefferson', 'Mt Adams', 'Mt Madison', 'Middle Carter', 'South Carter',
+  'Carter Dome', 'Wildcat A', 'Mt Isolation', 'Mt Eisenhower', 'Mt Pierce', 'Mt Jackson',
+  'Mt Willey', 'Mt Field', 'Mt Tom', 'Mt Hale', 'North Twin', 'South Twin', 'Galehead Mtn',
+  'Mt Garfield', 'Mt Lafayette', 'Mt Lincoln', 'Mt Liberty', 'Mt Flume', 'Owls Head', 'Mt Bond',
+  'Bondcliff', 'Mt Hancock', 'Mt Carrigain', 'Mt Willey', 'Mt Jackson', 'Mt Monroe',
 ];
-const PAUSE = 9; // seconds each leg of the tour takes, at the least...
-const PACE = 1.6; // ...plus this many for each kilometre of it (so the long legs go by faster)
+const START = 'Galehead Mtn'; // where the tour is when the page opens: just before Franconia Ridge
+const SLOW = 170; // metres of ground a second, while a summit is in view...
+const FAST = 450; // ...and while none would be
 const SWAY = 0.1; // radians the view turns either way as it goes
-const LABEL_ROOM = 120; // CSS pixels a summit's name takes to its right
+const LABEL_ROOM = 140; // CSS pixels a summit's name takes beside its mark
 
+// The route as a smooth closed curve through the peaks (a Catmull-Rom spline), cut into steps of
+// equal length - and then smoothed a little more, so that where it turns sharply at a peak the
+// view will swing round rather than turn on the spot.
+const STEP = 100; // metres, roughly, from one step to the next
+const STAGE = 20; // steps in a stage of the plan (below)
 const stops: Summit[] = ROUTE.map((name) => SUMMITS.find((summit) => summit.name === name)!);
-const legs = stops.map((stop, i) => {
-  const next = stops[(i + 1) % stops.length];
-  return PAUSE + (PACE * Math.hypot(next.x - stop.x, next.y - stop.y)) / 1000;
-});
-const loop = legs.reduce((sum, leg) => sum + leg, 0);
-
-/**
- * Where the tour is at a given time (metres east and north of the map's middle): on a smooth
- * curve through the stops (a Catmull-Rom spline), slowing to a near stop at each.
- */
-function tourAt(time: number): [number, number] {
-  let t = time % loop;
-  let leg = 0;
-  while (t > legs[leg]) t -= legs[leg++];
-  const s = t / legs[leg];
-  // Ease in and out twice over ("smootherstep" of itself): the view holds over each summit and
-  // glides on to the next.
-  const smoother = (x: number) => x * x * x * (x * (6 * x - 15) + 10);
-  const u = smoother(smoother(s));
+const curve: [number, number][] = [];
+for (let leg = 0; leg < stops.length; leg++) {
   const at = (k: number) => stops[(leg + k + stops.length) % stops.length];
   const [a, b, c, d] = [at(-1), at(0), at(1), at(2)];
-  const spline = (p0: number, p1: number, p2: number, p3: number) =>
-    0.5 * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (3 * p1 - p0 - 3 * p2 + p3) * u * u * u);
-  return [spline(a.x, b.x, c.x, d.x), spline(a.y, b.y, c.y, d.y)];
+  for (let i = 0; i < 100; i++) {
+    const u = i / 100;
+    const spline = (p0: number, p1: number, p2: number, p3: number) =>
+      0.5 * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (3 * p1 - p0 - 3 * p2 + p3) * u * u * u);
+    curve.push([spline(a.x, b.x, c.x, d.x), spline(a.y, b.y, c.y, d.y)]);
+  }
+}
+const path = blend(evenly(curve), STAGE);
+
+/** Points along a closed curve (given by many points close together) at equal distances apart: a whole number of stages of them. */
+function evenly(points: [number, number][]): [number, number][] {
+  const lengths = [0];
+  for (let i = 1; i <= points.length; i++) {
+    const [a, b] = [points[i - 1], points[i % points.length]];
+    lengths.push(lengths[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1]));
+  }
+  const total = lengths[points.length];
+  const count = Math.round(total / STEP / STAGE) * STAGE;
+  const even: [number, number][] = [];
+  let i = 0;
+  for (let n = 0; n < count; n++) {
+    const length = (n / count) * total;
+    while (lengths[i + 1] < length) i++;
+    const share = (length - lengths[i]) / (lengths[i + 1] - lengths[i]);
+    const [a, b] = [points[i], points[(i + 1) % points.length]];
+    even.push([a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share]);
+  }
+  return even;
 }
 
+// The step of the route nearest a summit.
+const stepNear = (summit: Summit) =>
+  path.reduce((best, [x, y], step) => (Math.hypot(x - summit.x, y - summit.y) < Math.hypot(path[best][0] - summit.x, path[best][1] - summit.y) ? step : best), 0);
+
+// --- Room on the page --------------------------------------------------------------------------
+
 /**
- * How much room a summit's mark has at a point of the page (CSS pixels): how far its cross and
- * name (which runs to the right) are from the nearest obstacle or edge. Negative if they overlap one.
+ * How much room a summit's mark has at a point of the page (CSS pixels), with its name on the
+ * given side: how far the mark is from the nearest obstacle or edge. Negative if it overlaps one.
  */
-function roomAt(x: number, y: number, width: number, height: number, avoid: Obstacles): number {
-  const [left, right, top, bottom] = [x - 6, x + LABEL_ROOM, y - 12, y + 12];
+function roomOn(side: Side, x: number, y: number, width: number, height: number, avoid: Obstacles): number {
+  const [left, right] = side === 'right' ? [x - 6, x + LABEL_ROOM] : [x - LABEL_ROOM, x + 6];
+  const [top, bottom] = [y - 14, y + 14];
   let room = Math.min(left, top, width - right, height - bottom);
   room = Math.min(room, Math.hypot(x - avoid.circle.x, y - avoid.circle.y) - avoid.circle.radius);
   for (const box of avoid.boxes) {
@@ -80,6 +111,10 @@ function roomAt(x: number, y: number, width: number, height: number, avoid: Obst
   }
   return room;
 }
+
+/** The room a mark has at a point, on whichever side suits it better. */
+const roomAt = (x: number, y: number, width: number, height: number, avoid: Obstacles) =>
+  Math.max(roomOn('right', x, y, width, height, avoid), roomOn('left', x, y, width, height, avoid));
 
 /** The clearest place on the page to show a summit: the point with the most room. Found by trying a grid of points. */
 function clearestSpot(width: number, height: number, avoid: Obstacles): [number, number] {
@@ -98,30 +133,222 @@ function clearestSpot(width: number, height: number, avoid: Obstacles): [number,
   return best;
 }
 
-// Where on the page the tour's current point is held. It glides to a new place when the page's
-// layout changes (as the drawing opens out, say) rather than jumping.
-let focus: [number, number] | null = null;
+// --- Planning the tour for the page -------------------------------------------------------------
+
+/**
+ * For one page: where the middle of the page is over the map at each step of the route (metres),
+ * when the tour reaches each step (seconds from the route's start), and how long the loop takes.
+ */
+interface Plan {
+  key: string;
+  centres: [number, number][];
+  reached: number[];
+  loop: number;
+}
+
+/** Average a list round a loop over `reach` places either way, so that it changes only gradually. */
+function blend<T extends number[]>(values: T[], reach: number): T[] {
+  return values.map((_, i) => {
+    const sum = values[0].map(() => 0);
+    for (let k = -reach; k <= reach; k++) values[(i + k + values.length) % values.length].forEach((v, j) => (sum[j] += v));
+    return sum.map((v) => v / (2 * reach + 1)) as T;
+  });
+}
+
+/**
+ * Plan the tour for a page.
+ *
+ * Where to hold it: the route is taken in stages of a few hundred metres. For each stage and each
+ * clear spot on the page, count the summits that would be in a clear place all through the stage
+ * if the tour's point were held there. Then choose a spot for every stage so as to see as many
+ * summits as possible over the whole route, while moving between spots as little as possible
+ * (each pixel moved costs a little), and draw the view gently from one spot to the next.
+ *
+ * The spot may drift across the page at most half as fast as the route runs under it. Otherwise,
+ * where the two went the same way, they would cancel out and the map would all but stop - the
+ * map's own motion, which is what is seen, has to keep going.
+ *
+ * How fast to go: slowly where a summit is in view, quickly where none is, the speed blended so
+ * that it never changes suddenly - and measured along the path the view itself takes.
+ */
+function planFor(key: string, width: number, height: number, frame: Obstacles, labels: Obstacles): Plan {
+  const metresPerPixel = ACROSS / Math.min(width, height);
+  const spots: [number, number][] = [];
+  for (let i = 1; i < 16; i++) {
+    for (let j = 1; j < 10; j++) {
+      const [x, y] = [(i / 16) * width, (j / 10) * height];
+      if (roomAt(x, y, width, height, frame) > 10) spots.push([x, y]);
+    }
+  }
+  if (!spots.length) spots.push(clearestSpot(width, height, frame));
+
+  // seen[k][s]: how well summits are in view through stage k with the tour's point held at spot s
+  // - at a few points of the stage, one for having a summit in view and a little more for a second,
+  // added up. (Only summits within a page's reach can be in view, so only those are tried.)
+  const stages = path.length / STAGE;
+  const reach = Math.hypot(width, height) * metresPerPixel;
+  const seen = Array.from({ length: stages }, (_, k) =>
+    spots.map(([fx, fy]) => {
+      let count = 0;
+      for (let step = k * STAGE; step < (k + 1) * STAGE; step += STAGE / 4) {
+        const [px, py] = path[step];
+        const inView = SUMMITS.filter(
+          (summit) =>
+            Math.hypot(summit.x - px, summit.y - py) < reach &&
+            roomAt(fx + (summit.x - px) / metresPerPixel, fy - (summit.y - py) / metresPerPixel, width, height, labels) > 15,
+        ).length;
+        count += inView === 0 ? 0 : inView === 1 ? 1 : 1.3;
+      }
+      return count;
+    }),
+  );
+
+  // How far the route runs across the page in each stage (pixels), and so how far the spot may move.
+  const runs = Array.from({ length: stages }, (_, k) => {
+    let run = 0;
+    for (let step = k * STAGE; step < (k + 1) * STAGE; step++) {
+      const [a, b] = [path[step], path[(step + 1) % path.length]];
+      run += Math.hypot(b[0] - a[0], b[1] - a[1]) / metresPerPixel;
+    }
+    return run;
+  });
+
+  // The best spot for each stage, all the way round (the Viterbi method: for each stage and spot,
+  // the best score of any way of getting there that moves no faster than allowed; then trace the
+  // best way back). It is run twice: once to find a good spot to start from, and again starting
+  // and ending at that spot, so that the loop joins up.
+  const MOVE_COST = 1 / 200; // a summit's worth for every 200 pixels moved
+  const distance = spots.map((a) => spots.map((b) => Math.hypot(a[0] - b[0], a[1] - b[1])));
+  const bestWay = (start: number | null): number[] => {
+    let score = seen[0].map((count, s) => (start === null || s === start ? count : -Infinity));
+    const from: number[][] = [];
+    for (let k = 1; k <= stages; k++) {
+      const gain = seen[k % stages];
+      const came = spots.map((_, s) => {
+        let best = -1;
+        let bestScore = -Infinity;
+        for (let r = 0; r < spots.length; r++) {
+          if (distance[r][s] > runs[k - 1] / 2) continue;
+          const value = score[r] - distance[r][s] * MOVE_COST;
+          if (value > bestScore) [best, bestScore] = [r, value];
+        }
+        return best;
+      });
+      from.push(came);
+      score = spots.map((_, s) => (came[s] < 0 ? -Infinity : score[came[s]] - distance[came[s]][s] * MOVE_COST + gain[s]));
+    }
+    // (Stage `stages` is stage 0 again, round the loop.)
+    let at = start ?? score.indexOf(Math.max(...score));
+    const choice = new Array<number>(stages);
+    for (let k = stages; k > 0; k--) {
+      at = from[k - 1][at];
+      choice[k - 1] = at;
+    }
+    return choice;
+  };
+  const choice = bestWay(bestWay(null)[0]);
+
+  // Where to hold the point at each step: from one stage's spot towards the next, eased.
+  const holds = blend(
+    path.map((_, step) => {
+      const k = Math.floor(step / STAGE);
+      const [a, b] = [spots[choice[k]], spots[choice[(k + 1) % stages]]];
+      const share = (step % STAGE) / STAGE;
+      return [a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share] as [number, number];
+    }),
+    STAGE / 2,
+  );
+
+  // The view's own path over the map: the middle of the page at each step (leaving out its slight turning).
+  const centres = path.map(
+    ([px, py], step) => [px - (holds[step][0] - width / 2) * metresPerPixel, py - (height / 2 - holds[step][1]) * metresPerPixel] as [number, number],
+  );
+
+  // Whether a summit will be in view at each step, and so how fast to go there.
+  const speed = blend(
+    centres.map(([cx, cy]) => {
+      const inView = SUMMITS.some(
+        (summit) =>
+          Math.hypot(summit.x - cx, summit.y - cy) < reach &&
+          roomAt(width / 2 + (summit.x - cx) / metresPerPixel, height / 2 - (summit.y - cy) / metresPerPixel, width, height, labels) > 15,
+      );
+      return [inView ? SLOW : FAST] as [number];
+    }),
+    STAGE,
+  ).map(([v]) => v);
+  const reached = [0];
+  for (let step = 1; step <= path.length; step++) {
+    const [a, b] = [centres[step - 1], centres[step % path.length]];
+    reached.push(reached[step - 1] + Math.hypot(b[0] - a[0], b[1] - a[1]) / speed[step - 1]);
+  }
+  return { key, centres, reached, loop: reached[path.length] };
+}
+
+/** How far round the route (in steps, with a fraction) the tour is at a time of its plan. */
+function progressAt(plan: Plan, t: number): number {
+  t = ((t % plan.loop) + plan.loop) % plan.loop;
+  let low = 0;
+  let high = path.length;
+  while (high - low > 1) {
+    const middle = (low + high) >> 1;
+    if (plan.reached[middle] <= t) low = middle;
+    else high = middle;
+  }
+  return low + (t - plan.reached[low]) / (plan.reached[low + 1] - plan.reached[low]);
+}
+
+/** The time in a plan at which the tour is a given way round the route. */
+function timeAt(plan: Plan, progress: number): number {
+  const step = Math.floor(progress);
+  return plan.reached[step] + (progress - step) * (plan.reached[step + 1] - plan.reached[step]);
+}
+
+/** A value a given way round the route, from a list of one per step (a point, or a place on the page). */
+function along(values: [number, number][], progress: number): [number, number] {
+  const step = Math.floor(progress) % values.length;
+  const [a, b] = [values[step], values[(step + 1) % values.length]];
+  const share = progress - Math.floor(progress);
+  return [a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share];
+}
+
+// The plan in use, and how far its clock runs ahead of the page's (set so that the tour starts at
+// START, and kept so that it carries on from where it is when a new page size calls for a new plan).
+let plan: Plan | null = null;
+let ahead = 0;
+
+// When a new plan (the page was resized, say) puts the view somewhere else, the view glides
+// there rather than jumping: this is how far it still has to go (metres), shrinking away.
+let shift: [number, number] = [0, 0];
 let lastTime = 0;
 
-/** The view of the map at a given time, for a page of the given size (CSS pixels), keeping clear of `avoid`. */
-export function mapViewAt(time: number, width: number, height: number, avoid: Obstacles): MapView {
-  const target = clearestSpot(width, height, avoid);
-  const glide = focus ? 1 - Math.exp(-Math.max(0, time - lastTime) / 1.5) : 1;
-  focus = [focus ? focus[0] + (target[0] - focus[0]) * glide : target[0], focus ? focus[1] + (target[1] - focus[1]) * glide : target[1]];
+/**
+ * The view of the map at a given time, for a page of the given size (CSS pixels). The tour's
+ * point is held clear of `frame`; the plan counts a summit as seen if it is clear of `labels`.
+ */
+export function mapViewAt(time: number, width: number, height: number, frame: Obstacles, labels: Obstacles): MapView {
+  const key = [width, height, frame.circle.radius, labels.circle.radius, ...labels.boxes.flatMap((b) => [b.x, b.y, b.width, b.height])]
+    .map(Math.round)
+    .join();
+  const fade = Math.exp(-Math.max(0, time - lastTime) / 1.5);
+  shift = [shift[0] * fade, shift[1] * fade];
   lastTime = time;
-
+  if (plan?.key !== key) {
+    const next = planFor(key, width, height, frame, labels);
+    const progress = plan ? progressAt(plan, time + ahead) : stepNear(SUMMITS.find((summit) => summit.name === START)!);
+    if (plan) {
+      const [was, now] = [along(plan.centres, progress), along(next.centres, progress)];
+      shift = [shift[0] + was[0] - now[0], shift[1] + was[1] - now[1]];
+    }
+    ahead = timeAt(next, progress) - time;
+    plan = next;
+  }
+  const [cx, cy] = along(plan.centres, progressAt(plan, time + ahead));
+  let x = cx + shift[0];
+  let y = cy + shift[1];
   const metresPerPixel = ACROSS / Math.min(width, height);
   const angle = SWAY * Math.sin((2 * Math.PI * time) / 233);
-  const [px, py] = tourAt(time);
 
-  // Place the map so that the tour's point is at the focus: work out where the middle of the
-  // page falls on the map.
-  const u = (focus[0] - width / 2) * metresPerPixel;
-  const v = (height / 2 - focus[1]) * metresPerPixel;
-  let x = px - (Math.cos(angle) * u - Math.sin(angle) * v);
-  let y = py - (Math.sin(angle) * u + Math.cos(angle) * v);
-
-  // ...but never so far that the page would show past the map's edges.
+  // Never go so far that the page would show past the map's edges.
   const reach = (Math.hypot(width, height) / 2) * metresPerPixel + 300;
   const roomX = Math.max(0, (TERRAIN.width * TERRAIN.texel) / 2 - reach);
   const roomY = Math.max(0, (TERRAIN.height * TERRAIN.texel) / 2 - reach);
@@ -138,6 +365,12 @@ function onPage(view: MapView, x: number, y: number, width: number, height: numb
   // Undo the view's turn, then its scale; the page's y runs downwards.
   return [width / 2 + (cos * dx + sin * dy) / view.metresPerPixel, height / 2 - (-sin * dx + cos * dy) / view.metresPerPixel];
 }
+
+// --- Drawing the summits ------------------------------------------------------------------------
+
+// Which side each summit's name is on. A name moves across only when the other side has clearly
+// more room, so that it does not flick back and forth.
+const sides = new Map<string, Side>();
 
 /**
  * Mark the summits: a small cross, and the name and height in small type. Marks fade out near
@@ -160,26 +393,36 @@ export function drawSummits(
   if (show <= 0) return;
   for (const summit of SUMMITS) {
     const [x, y] = onPage(view, summit.x, summit.y, width, height);
-    const alpha = 0.45 * show * smoothstep(0, 30, roomAt(x, y, width, height, avoid));
+    let side = sides.get(summit.name) ?? 'right';
+    const other: Side = side === 'right' ? 'left' : 'right';
+    if (roomOn(other, x, y, width, height, avoid) > roomOn(side, x, y, width, height, avoid) + 20) side = other;
+    sides.set(summit.name, side);
+    const alpha = 0.45 * show * smoothstep(0, 30, roomOn(side, x, y, width, height, avoid));
     if (alpha < 0.01) continue;
-    const mark = markFor(summit, ink, ctx.getTransform().a);
+    const mark = markFor(summit, side, ink, ctx.getTransform().a);
     ctx.globalAlpha = alpha;
-    ctx.drawImage(mark.image, x - MARK_ORIGIN[0], y - MARK_ORIGIN[1], mark.width, MARK_HEIGHT);
+    ctx.drawImage(mark.image, x - mark.originX, y - MARK_HALF_HEIGHT, mark.width, 2 * MARK_HALF_HEIGHT);
   }
   ctx.globalAlpha = 1;
 }
 
 // --- The marks, drawn once each -------------------------------------------------------------------
 
-const MARK_FONT = '500 9px ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace';
-const MARK_HEIGHT = 24; // CSS pixels
-const MARK_ORIGIN = [5, 12]; // where the summit itself is within a mark (CSS pixels from its top left)
+const MARK_FONT = '500 10.5px ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace';
+const MARK_HALF_HEIGHT = 14; // CSS pixels above and below the summit
+const MARK_MARGIN = 5; // CSS pixels between the summit and the near edge of its mark
 
-let marks = new Map<string, { image: HTMLCanvasElement; width: number }>();
+interface Mark {
+  image: HTMLCanvasElement;
+  width: number; // CSS pixels
+  originX: number; // where the summit is, across the mark (CSS pixels from its left)
+}
+
+let marks = new Map<string, Mark>();
 let marksKey = '';
 
-/** A summit's mark, in the given ink, at the screen's pixel density: made the first time it is needed. */
-function markFor(summit: Summit, ink: Colour, pixelRatio: number): { image: HTMLCanvasElement; width: number } {
+/** A summit's mark with its name on the given side, in the given ink, at the screen's pixel density: made the first time it is needed. */
+function markFor(summit: Summit, side: Side, ink: Colour, pixelRatio: number): Mark {
   // The marks are made again when the ink changes (as one plate fades into the next) or the
   // pixel density does.
   const key = `${css(ink)} ${pixelRatio}`;
@@ -187,33 +430,37 @@ function markFor(summit: Summit, ink: Colour, pixelRatio: number): { image: HTML
     marks = new Map();
     marksKey = key;
   }
-  let mark = marks.get(summit.name);
+  let mark = marks.get(`${summit.name} ${side}`);
   if (!mark) {
     const name = summit.name.toUpperCase();
     const feet = `${summit.feet.toLocaleString('en-US')} FT`;
     const image = document.createElement('canvas');
     const draw = image.getContext('2d')!;
     draw.font = MARK_FONT;
-    const width = Math.ceil(MARK_ORIGIN[0] + 7 + Math.max(draw.measureText(name).width, draw.measureText(feet).width) + 2);
+    const textWidth = Math.max(draw.measureText(name).width, draw.measureText(feet).width);
+    const width = Math.ceil(MARK_MARGIN + 8 + textWidth + 2);
+    const originX = side === 'right' ? MARK_MARGIN : width - MARK_MARGIN;
     image.width = Math.ceil(width * pixelRatio);
-    image.height = Math.ceil(MARK_HEIGHT * pixelRatio);
+    image.height = Math.ceil(2 * MARK_HALF_HEIGHT * pixelRatio);
     draw.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0); // (resizing the canvas reset its settings)
     draw.font = MARK_FONT;
     draw.textBaseline = 'middle';
+    draw.textAlign = side === 'right' ? 'left' : 'right';
     draw.strokeStyle = draw.fillStyle = css(ink);
     draw.lineWidth = 1;
-    const [cx, cy] = MARK_ORIGIN;
+    const [cx, cy] = [originX, MARK_HALF_HEIGHT];
     draw.beginPath();
     draw.moveTo(cx - 3, cy);
     draw.lineTo(cx + 3, cy);
     draw.moveTo(cx, cy - 3);
     draw.lineTo(cx, cy + 3);
     draw.stroke();
-    draw.fillText(name, cx + 7, cy - 5);
+    const textX = side === 'right' ? cx + 8 : cx - 8;
+    draw.fillText(name, textX, cy - 6);
     draw.fillStyle = css(ink, 0.7);
-    draw.fillText(feet, cx + 7, cy + 6);
-    mark = { image, width };
-    marks.set(summit.name, mark);
+    draw.fillText(feet, textX, cy + 7);
+    mark = { image, width, originX };
+    marks.set(`${summit.name} ${side}`, mark);
   }
   return mark;
 }

@@ -4,8 +4,57 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Portfolio</title>
+    <!-- Until the site has drawn its first frame, only the dark paper and a faint registration
+         mark show. (This style is in the page itself so that it applies at once, before the
+         stylesheet and the script have arrived.) -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #0a0b0f;
+      }
+      body:not(.ready) > :not(#loading) {
+        visibility: hidden;
+      }
+      #loading {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        display: grid;
+        place-items: center;
+        background: #0a0b0f;
+        transition: opacity 0.8s ease;
+      }
+      body.ready #loading {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #loading svg {
+        width: 28px;
+        height: 28px;
+        fill: none;
+        stroke: #c8cdd8;
+        stroke-width: 0.9;
+        animation: breathe 1.8s ease-in-out infinite;
+      }
+      @keyframes breathe {
+        0%, 100% { opacity: 0.15; }
+        50% { opacity: 0.5; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #loading svg { animation: none; opacity: 0.35; }
+      }
+    </style>
+    <!-- Without JavaScript nothing would ever reveal the page, so show it straight away. -->
+    <noscript><style>body:not(.ready) > :not(#loading) { visibility: visible; } #loading { display: none; }</style></noscript>
   </head>
   <body>
+    <div id="loading" aria-hidden="true">
+      <svg viewBox="-12 -12 24 24"><circle r="6" /><path d="M-11 0H11M0-11V11" /></svg>
+    </div>
+    <!-- A safety net: if the main script fails before its first frame, show the page anyway. -->
+    <script>setTimeout(() => document.body.classList.add('ready'), 6000);</script>
+
     <!-- The halftone backdrop (WebGL), and the drawing over it (2D). -->
     <canvas id="backdrop" aria-hidden="true"></canvas>
     <canvas id="stage" aria-label="A planar graph on a spinning sphere. It unfolds into a flat drawing, turns into its dual graph, and has its faces coloured with four colours."></canvas>
@@ -95,7 +144,7 @@
     <!-- The legend of the map behind everything, as a printed map would have one. -->
     <p class="legend">
       White Mountains, New Hampshire &middot; 44.21&deg;N 71.46&deg;W &middot; contours 100&nbsp;m<br />
-      Elevation: USGS 3DEP, via Terrain Tiles on AWS
+      Elevation: USGS 3DEP, via Terrain Tiles on AWS &middot; Globe: NASA Blue Marble
     </p>
 
     <script type="module" src="/src/main.ts"></script>

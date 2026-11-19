@@ -485,7 +485,18 @@ function frame(now: number): void {
   watchFrameTime(dt);
   update(Math.min(0.05, dt));
   render();
+  if (!document.body.classList.contains('ready')) reveal();
   requestAnimationFrame(frame);
+}
+
+/**
+ * Once the first frame is drawn, the page is ready: the loading screen (see index.html) fades
+ * away, and is taken out of the page when it has.
+ */
+function reveal(): void {
+  document.body.classList.add('ready');
+  const loading = document.getElementById('loading');
+  setTimeout(() => loading?.remove(), 1000);
 }
 
 let mapShow = 0; // how far the map behind everything has faded in, as the backdrop last drew it
@@ -516,12 +527,16 @@ function render(): void {
     -0.55 + (lean * (pointer.x - view.cx)) / size,
     0.6 - (lean * (pointer.y - view.cy)) / size,
   ];
-  // The map behind: its tour keeps the current peak clear of the drawing (however far it has
-  // opened out) and the text.
+  // The map behind. Its tour holds the current peak clear of the text and of the drawing at its
+  // largest - so that the map keeps to its own course, whatever the drawing is doing - while the
+  // summit marks give way to the drawing at whatever size it is now.
+  // (The tour is planned for the sphere, which is what shows most of the time.)
   const drawing = lerp(SPHERE_SIZE, FLAT_SIZE, view.unfold) * size;
+  const frame = { circle: { x: view.cx, y: view.cy, radius: FLAT_SIZE * size * 1.2 }, boxes: textBoxes };
+  const planning = { circle: { x: view.cx, y: view.cy, radius: SPHERE_SIZE * size * 1.25 }, boxes: textBoxes };
   const avoid = { circle: { x: view.cx, y: view.cy, radius: drawing * 1.25 }, boxes: textBoxes };
-  const map = mapViewAt(time, width, height, avoid);
-  lastMap = { map, avoid };
+  const map = mapViewAt(time, width, height, frame, planning);
+  lastMap = { map, frame, planning, avoid };
   mapShow = backdrop
     ? backdrop({
         width,

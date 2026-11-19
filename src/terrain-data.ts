@@ -54,4 +54,13 @@ export const SUMMITS: Summit[] = [
   { name: 'Cannon Mtn', feet: 4100, x: -19422, y: -6328 },
   { name: 'Mt Osceola', feet: 4340, x: -6437, y: -23530 },
   { name: 'Mt Moosilauke', feet: 4802, x: -29995, y: -21065 },
+  { name: 'Mt Isolation', feet: 4004, x: 11587, y: 82 },
+  { name: 'Mt Jackson', feet: 4052, x: 6328, y: -1178 },
+  { name: 'Middle Carter', feet: 4610, x: 22873, y: 9944 },
+  { name: 'South Carter', feet: 4430, x: 22216, y: 8464 },
+  { name: 'Mt Moriah', feet: 4049, x: 25777, y: 14107 },
+  { name: 'Mt Waumbek', feet: 4006, x: 2986, y: 24407 },
+  { name: 'Owls Head', feet: 4025, x: -11916, y: -7697 },
+  { name: 'North Kinsman', feet: 4293, x: -22490, y: -8957 },
+  { name: 'South Kinsman', feet: 4358, x: -22544, y: -10163 },
 ];
