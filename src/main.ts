@@ -42,6 +42,7 @@ import { type Layout, layOut } from './layout';
 import { type Scene, draw } from './render';
 import { type GlobeLayer, PHOTOS, drawGlobe } from './globe';
 import { createBackdrop } from './backdrop';
+import { drawSummits, mapViewAt } from './terrain';
 import { type View as Mode, PLATES, blendTowards, copyPlate, css } from './plates';
 import { type View, makeFrame, reach } from './view';
 import {
@@ -81,11 +82,11 @@ const SPHERE_SIZE = 0.3; // radius of the sphere, as a fraction of the shorter s
 const FLAT_SIZE = 0.42; // radius of the planar drawing, likewise
 
 
-const CHANGES = [6, 7]; // each time the graph lies flat it changes in this many places (or thereabouts), all at once...
+const CHANGES = [10, 14]; // each time the graph lies flat it changes in this many places (or thereabouts), all at once...
 const CHANGE_AT = 1.4; // ...this many seconds in
-const EDGE_GROW_SECONDS = 0.9;
-const GLOW_SECONDS = 1.4; // how long a changed edge takes to fade from the accent back to the line colour
-const SLIDE_SECONDS = 1.1;
+const EDGE_GROW_SECONDS = 1.6; // slow enough to follow, with a dozen changes happening at once
+const GLOW_SECONDS = 2; // how long a changed edge takes to fade from the accent back to the line colour
+const SLIDE_SECONDS = 1.8;
 const PLATE_SECONDS = 0.9; // how quickly one plate fades into the next (the time to get most of the way)
 const BACKGROUND_BUDGET = 2; // milliseconds a frame that work done ahead of time may take
 
@@ -117,7 +118,32 @@ const scene: Scene = {
   fade: 1,
 };
 const globe: GlobeLayer = { show: 0, rise: new Float32Array(PHOTOS.length), frame: IDENTITY, previews: [] };
-const pointer = { x: 0, y: 0, strength: 0, active: false };
+// The pointer: where it is, how present it is (0..1), and how fast it is moving (CSS pixels a
+// second, smoothed) - the backdrop's flow is stirred along by it.
+const pointer = { x: 0, y: 0, strength: 0, active: false, lastX: 0, lastY: 0, vx: 0, vy: 0 };
+
+// Where the text sits on the page: the panel (the backdrop stays quiet behind it), and with it
+// the index of views, the scene markers and the map's legend (the summit marks keep clear of all
+// of them). Measured at the start, whenever the window changes size, whenever any of them does,
+// and whenever the page switches between its wide and tall layouts (see render).
+type Box = { x: number; y: number; width: number; height: number };
+const panel = document.querySelector<HTMLElement>('.panel');
+const texts = [...document.querySelectorAll<HTMLElement>('.panel, #modes, #chapters, .legend')];
+let textArea: Box = { x: 0, y: 0, width: 0, height: 0 };
+let textBoxes: Box[] = [];
+const boxOf = (element: HTMLElement): Box => {
+  const box = element.getBoundingClientRect();
+  return { x: box.left, y: box.top, width: box.width, height: box.height };
+};
+const measureText = () => {
+  if (panel) textArea = boxOf(panel);
+  textBoxes = texts.map(boxOf);
+};
+const watchSizes = new ResizeObserver(measureText);
+texts.forEach((element) => watchSizes.observe(element));
+window.addEventListener('resize', measureText);
+measureText();
+let wasWide: boolean | null = null;
 
 let chapter: Chapter = 'graph'; // the scene asked for
 let step = 0; // where we are in the graph's cycle
@@ -326,6 +352,8 @@ function* changeGraph(): Generator<void, void> {
   }
 }
 let changing: Generator<void, void> | null = null;
+let settledFor = 0; // how long the flat drawing has been still since its changes
+const SETTLE_SECONDS = 1.2;
 
 function update(dt: number): void {
   time += dt;
@@ -338,6 +366,7 @@ function update(dt: number): void {
     scene.highlight = ease(clamp01(t / 0.5));
   } else if (phase === 'unfold') {
     view.unfold = ease(t);
+    scene.highlight = 1 - smoothstep(0.55, 0.95, t); // the edge has made it to the outside: no need to keep pointing at it
   } else if (phase === 'planar') {
     if (!changed && clock >= CHANGE_AT) {
       changing = changeGraph();
@@ -345,7 +374,11 @@ function update(dt: number): void {
     }
     if (changing?.next().done) changing = null;
     // The highlight has done its job, and is gone before the drawing folds up again.
-    scene.highlight = 1 - smoothstep(SECONDS.planar - 1.6, SECONDS.planar - 0.3, clock);
+    scene.highlight = 0;
+    // Once every change has played out, hold a moment and move on rather than wait out the clock.
+    const settled = changed && !changing && scene.pulls.size === 0 && scene.grow.every((g) => g === 0 || g === 1);
+    settledFor = settled ? settledFor + dt : 0;
+    if (settledFor > SETTLE_SECONDS) nextPhase();
   } else if (phase === 'fold') {
     view.unfold = foldFrom * (1 - ease(t));
   } else {
@@ -410,6 +443,13 @@ function update(dt: number): void {
 
   blendTowards(scene.plate, PLATES[MODE[phase]], 1 - Math.exp(-dt / PLATE_SECONDS));
   pointer.strength += ((pointer.active ? 1 : 0) - pointer.strength) * Math.min(1, dt * 3);
+  if (dt > 0) {
+    const settle = Math.min(1, dt * 3);
+    pointer.vx += ((pointer.x - pointer.lastX) / dt - pointer.vx) * settle;
+    pointer.vy += ((pointer.y - pointer.lastY) / dt - pointer.vy) * settle;
+    pointer.lastX = pointer.x;
+    pointer.lastY = pointer.y;
+  }
   workAhead();
 }
 
@@ -423,7 +463,7 @@ function stageFor(width: number, height: number) {
   const wide = width >= 760 && width > height * 1.1;
   return wide
     ? { wide, x: width * 0.36, y: 0, w: width * 0.64, h: height }
-    : { wide, x: 0, y: 0, w: width, h: height * 0.56 };
+    : { wide, x: 0, y: height * 0.1, w: width, h: height * 0.36 };
 }
 
 // On a slow device the backdrop is drawn at a lower resolution: it is the part that grows with
@@ -448,13 +488,20 @@ function frame(now: number): void {
   requestAnimationFrame(frame);
 }
 
+let mapShow = 0; // how far the map behind everything has faded in, as the backdrop last drew it
+let lastMap: unknown = null; // the view of the map last drawn, and what it kept clear of (for looking at in development)
+
 function render(): void {
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   resize(pixelRatio);
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   const stage = stageFor(width, height);
-  document.body.classList.toggle('wide', stage.wide);
+  if (stage.wide !== wasWide) {
+    document.body.classList.toggle('wide', stage.wide);
+    wasWide = stage.wide;
+    measureText(); // the text has just moved
+  }
   const size = Math.min(stage.w, stage.h);
 
   // Keep the surface in frame: it reaches out to pi on the sphere, to the outer face once flat.
@@ -469,22 +516,34 @@ function render(): void {
     -0.55 + (lean * (pointer.x - view.cx)) / size,
     0.6 - (lean * (pointer.y - view.cy)) / size,
   ];
-  if (backdrop) {
-    backdrop({
-      width,
-      height,
-      pixelRatio: pixelRatio * quality,
-      time,
-      plate: scene.plate,
-      ball: { x: view.cx, y: view.cy, scale: view.scale, show: 1 - smoothstep(0, 0.3, view.unfold) },
-      globe: { show: globe.show, turn: multiply(view.rot, globe.frame) },
-      light,
-      stage: view.unfold,
-    });
-  }
+  // The map behind: its tour keeps the current peak clear of the drawing (however far it has
+  // opened out) and the text.
+  const drawing = lerp(SPHERE_SIZE, FLAT_SIZE, view.unfold) * size;
+  const avoid = { circle: { x: view.cx, y: view.cy, radius: drawing * 1.25 }, boxes: textBoxes };
+  const map = mapViewAt(time, width, height, avoid);
+  lastMap = { map, avoid };
+  mapShow = backdrop
+    ? backdrop({
+        width,
+        height,
+        pixelRatio: pixelRatio * quality,
+        time,
+        plate: scene.plate,
+        ball: { x: view.cx, y: view.cy, scale: view.scale, show: 1 - smoothstep(0, 0.3, view.unfold) },
+        globe: { show: globe.show, turn: multiply(view.rot, globe.frame) },
+        light,
+        stir: { x: pointer.x, y: pointer.y, vx: pointer.vx * pointer.strength, vy: pointer.vy * pointer.strength },
+        text: textArea,
+        stage: view.unfold,
+        map,
+      })
+    : 0;
   showPlate();
 
   ctx.clearRect(0, 0, width, height);
+
+  drawSummits(ctx, map, width, height, scene.plate.line, mapShow, avoid);
+
   if (scene.fade > 0) draw(ctx, scene, size);
   if (globe.show > 0) drawGlobe(ctx, view, scene.plate, globe, Math.max(2.4, Math.min(3.8, size * 0.004)));
 }
@@ -572,7 +631,7 @@ if (import.meta.env.DEV) {
   };
   const selfTest = (graphs?: number, rounds?: number) => import('./selftest').then((test) => test.selfTest(graphs, rounds));
   Object.assign(window, {
-    debug: { scene, globe, advance, to, goTo, selfTest, layout: () => layout, phase: () => phase, clock: () => clock },
+    debug: { scene, globe, advance, to, goTo, selfTest, layout: () => layout, phase: () => phase, clock: () => clock, mapShow: () => mapShow, map: () => lastMap },
   });
 }
 

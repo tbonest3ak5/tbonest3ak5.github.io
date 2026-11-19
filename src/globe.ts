@@ -55,7 +55,7 @@ export interface GlobeLayer {
 }
 
 const PIN_HEIGHT = 0.12; // in sphere radii
-const PREVIEW = { width: 46, height: 31, gap: 16 }; // CSS pixels
+const PREVIEW = { width: 46, height: 31, gap: 16 }; // CSS pixels, on a large screen (smaller with the ball on a small one)
 const LEVELS = 12;
 const TAU = Math.PI * 2;
 
@@ -94,6 +94,7 @@ export function drawGlobe(ctx: CanvasRenderingContext2D, view: View, plate: Plat
     .filter((pin) => pin.at.facing > 0 && globe.rise[pin.i] > 0.01)
     .sort((a, b) => a.at.facing - b.at.facing);
 
+  const fit = Math.min(1, baseRadius / 3.8); // previews shrink with the ball on a small screen (baseRadius tops out at 3.8)
   globe.previews = [];
   for (const { i, base, at } of pins) {
     const rise = globe.rise[i];
@@ -122,10 +123,11 @@ export function drawGlobe(ctx: CanvasRenderingContext2D, view: View, plate: Plat
     const show = rise * smoothstep(0.25, 0.55, at.facing);
     if (show < 0.02) continue;
     const away = Math.atan2(hy - view.cy, hx - view.cx);
-    const width = PREVIEW.width * (0.75 + 0.25 * show);
-    const height = PREVIEW.height * (0.75 + 0.25 * show);
-    const cx = hx + Math.cos(away) * (PREVIEW.gap + width / 2);
-    const cy = hy + Math.sin(away) * (PREVIEW.gap + height / 2);
+    const grow = (0.75 + 0.25 * show) * fit;
+    const width = PREVIEW.width * grow;
+    const height = PREVIEW.height * grow;
+    const cx = hx + Math.cos(away) * (PREVIEW.gap * fit + width / 2);
+    const cy = hy + Math.sin(away) * (PREVIEW.gap * fit + height / 2);
     const box = { photo: i, x: cx - width / 2, y: cy - height / 2, width, height };
     drawPreview(ctx, plate, box, show, [hx, hy]);
     globe.previews.push(box);

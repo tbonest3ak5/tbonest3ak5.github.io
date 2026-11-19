@@ -40,7 +40,7 @@ body {
   left: var(--edge);
   right: var(--edge);
   bottom: calc(var(--edge) + 28px);
-  max-height: 40dvh;
+  max-height: 54dvh;
   overflow: hidden;
   font: 400 14px/1.5 var(--mono);
 }
@@ -82,33 +82,87 @@ h1 {
 }
 
 .jobs li {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 9px 0;
   border-top: 1px solid color-mix(in srgb, var(--line) 14%, transparent);
 }
 
-/* Placeholder logos: a square with a letter, until there are real ones. */
-.logo {
+/* Each row is a link to the company's site. */
+.jobs a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 0;
+  color: inherit;
+  text-decoration: none;
+  outline: none;
+}
+
+/* Each company's mark, in the page's own ink rather than its brand colours, so they read as one
+   set and follow the plate. Pointing at a row (or reaching it with the keyboard) brings back the
+   company's own colours: the mark in its colour, on a small tile of its background, as the logo
+   is usually seen. The tile matters - some marks are dark and would vanish on the dark page. */
+.mark {
+  position: relative;
   flex: none;
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
-  font: var(--small);
-  color: var(--ink0);
-  background: var(--ink3);
+  width: 34px;
+  height: 34px;
+}
+
+.mark::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 3px;
+  background: var(--brand-bg);
+  opacity: 0;
+  /* It only fades. Animating its size as well made the browser draw it on a layer of its own,
+     and when the animation ended the tile was put back snapped to whole pixels - so its edge
+     visibly shifted by a hair at the end. */
+  transition: opacity 0.35s ease;
+}
+
+.logo {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  color: var(--line);
+  fill: currentColor;
+  opacity: 0.85;
+  transition:
+    color 0.35s ease,
+    opacity 0.35s ease;
+}
+
+.jobs a:hover .mark::before,
+.jobs a:focus-visible .mark::before {
+  opacity: 1;
+}
+
+.jobs a:hover .logo,
+.jobs a:focus-visible .logo {
+  color: var(--brand-fg);
+  opacity: 1;
+}
+
+.jobs a:hover .job,
+.jobs a:focus-visible .job {
+  opacity: 0.9;
+}
+
+/* Keyboard focus also gets a quiet ring, so it is clear which row is reached. */
+.jobs a:focus-visible {
+  box-shadow: inset 0 -1px 0 var(--accent);
 }
 
 .job {
-  display: flex;
-  flex-direction: column;
   font-size: 12px;
   opacity: 0.65;
+  transition: opacity 0.35s ease;
 }
 
 .job b {
+  display: block;
   font-weight: 500;
   font-size: 13px;
   opacity: 1;
@@ -243,6 +297,18 @@ body[data-chapter='photos'] #chapters [data-chapter='photos']::after {
   opacity: 0.35;
 }
 
+/* The map's legend, beside the target: where it is, and where its heights come from. */
+.legend {
+  position: fixed;
+  bottom: var(--edge);
+  left: calc(var(--edge) + 32px);
+  margin: 0;
+  font: 500 9px/1.45 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  opacity: 0.38;
+}
+
 /* A strip of the current inks, darkest to lightest, then the accent. */
 .colour-bar {
   position: fixed;
@@ -263,3 +329,17 @@ body[data-chapter='photos'] #chapters [data-chapter='photos']::after {
 .colour-bar i:nth-child(3) { background: var(--ink2); }
 .colour-bar i:nth-child(4) { background: var(--ink3); }
 .colour-bar i:nth-child(5) { background: var(--accent); }
+
+/* A date stays on one line, even when the line before it wraps. */
+.when {
+  white-space: nowrap;
+}
+
+/* Below the ball on a tall screen, the text is set a little tighter to fit. */
+body:not(.wide) .lede {
+  margin-bottom: 16px;
+}
+
+body:not(.wide) .jobs a {
+  padding: 4px 0;
+}

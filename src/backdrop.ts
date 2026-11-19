@@ -1,11 +1,22 @@
 // The backdrop, printed as a halftone. Drawn on the graphics card (WebGL): every pixel works out
 // how bright the picture is there, then which part of a halftone dot it falls in.
 //
-// The picture is two curved sheets lying over one another, a little brighter along their edges
-// and casting soft shadows on whatever lies beneath - plus, while the sphere is closed, the
-// sphere itself as a softly lit ball. When the ball is a globe its land is printed on it too:
-// the sea a little darker, the land lighter the higher it is, and its dots taking the accent
-// ink more and more towards the mountains, with the highest peaks and the ice paler still.
+// The picture is a map: the White Mountains of New Hampshire, seen from
+// above as the view tours its main peaks (see terrain.ts). The ground is lit like a relief model, fine
+// contour lines follow its heights as on a printed map, and a second screen of dots in the
+// accent ink, turned to 15 degrees as the second colour of a two-colour print would be, marks
+// the ground above the treeline.
+//
+// Until the map has loaded, and should it fail to, a slow, continuous flow stands in for it,
+// made by warping the plane: every point is pushed sideways by a sine of where it is, five
+// times over at finer and finer scales, each push drifting slowly with time. It is marbled,
+// like ink stirred on water, and the pointer stirs it as it passes.
+//
+// All of this stays quiet around the ball, where the drawing goes, and behind the text.
+//
+// Then, while the sphere is closed, the sphere itself as a softly lit ball. When the ball is a
+// globe it is printed in the Earth's own colours instead, from NASA's Blue Marble photograph:
+// blue sea, green and brown land, white ice - the one thing in colour against the map.
 //
 // Brightness is turned into colour along the plate's four inks, and then printed through a
 // screen of dots turned 45 degrees: each dot is a little lighter than the ink around it and
@@ -14,7 +25,8 @@
 
 import type { Plate } from './plates';
 import type { Mat3 } from './vec';
-import { EARTH_HEIGHT, EARTH_WIDTH, earthCells } from './earth';
+import { TERRAIN } from './terrain-data';
+import type { MapView } from './terrain';
 
 export interface BackdropFrame {
   width: number; // in CSS pixels
@@ -25,10 +37,16 @@ export interface BackdropFrame {
   ball: { x: number; y: number; scale: number; show: number }; // centre (CSS pixels from the top left), pixels per sphere radius, 0..1
   globe: { show: number; turn: Mat3 }; // how much of the globe's land to print, and the turn from the globe's frame to the world
   light: [number, number]; // where the light comes from, across the screen (x right, y up)
+  stir: { x: number; y: number; vx: number; vy: number }; // the pointer (CSS pixels from the top left) and its velocity (CSS pixels a second)
+  text: { x: number; y: number; width: number; height: number }; // where the text sits (CSS pixels): the flow is quieter there
   stage: number; // 0..1: how much to dim around the drawing, to give the flat drawing a quiet ground
+  map: MapView; // which part of the map is in view
 }
 
-export type Backdrop = (frame: BackdropFrame) => void;
+/** Draws a frame of the backdrop, and says how far the map has faded in (0..1). */
+export type Backdrop = (frame: BackdropFrame) => number;
+
+const FADE_IN = 2; // seconds for the map, or the Earth's photograph, to fade in once it has loaded
 
 const DOT_PITCH = 5; // CSS pixels between neighbouring halftone dots
 
@@ -37,7 +55,10 @@ attribute vec2 corner;
 void main() { gl_Position = vec4(corner, 0.0, 1.0); }
 `;
 
-const FRAGMENT = `
+// The contour lines need to know how fast the flow changes from one pixel to the next, which
+// WebGL 1 offers as an extension. (Nearly every device has it; without it there are no contours.)
+const FRAGMENT = (derivatives: boolean) => `
+${derivatives ? '#extension GL_OES_standard_derivatives : enable\n#define CONTOURS' : ''}
 precision highp float;
 
 const float CAMERA = 7.0;  // the camera's distance from the centre of the sphere, in its radii (as in view.ts)
@@ -51,11 +72,39 @@ uniform vec3 ball;         // centre x, y (device pixels, from the bottom left),
 uniform float ballShow;
 uniform float globeShow;
 uniform mat3 toGlobe;      // from the world to the globe's own frame (north is +y)
-uniform sampler2D earth;   // height of land and depth of sea, by longitude and latitude (see earth.ts)
+uniform sampler2D earthPhoto; // the Earth's colours, by longitude and latitude (west to east, north to south)
+uniform float earthShow;   // 0..1: the photograph fading in once it has loaded
 uniform vec2 light;
+uniform vec4 stir;         // the pointer (device pixels, from the bottom left), and how far it pushes the flow
+uniform vec4 text;         // where the text sits: its lower left and upper right corners (device pixels, from the bottom left)
 uniform float stage;
+uniform sampler2D terrain; // the map's heights in metres: red the high byte, green the low (see terrain-data.ts)
+uniform float terrainShow; // 0..1: the map fading in once it has loaded
+uniform vec4 map;          // the middle of the view on the map (metres east and north of the map's middle), and the
+                           // screen's x axis on the map: its direction times the metres across one device pixel
+uniform vec3 mapSize;      // the map's width and height in pixels, and the metres across one of its pixels
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+// The height in metres of one of the map's pixels, counted from its top left.
+float heightOf(vec2 texel) {
+  vec4 c = texture2D(terrain, (texel + 0.5) / mapSize.xy);
+  return c.r * 65280.0 + c.g * 255.0;
+}
+
+// The height in metres at a point of the map (metres east and north of its middle), blended
+// from the four pixels around it. (The two bytes of a height cannot be blended separately, so
+// the blending is done here rather than by the graphics card.)
+float heightAt(vec2 m) {
+  vec2 at = vec2(m.x, -m.y) / mapSize.z + 0.5 * mapSize.xy - 0.5;
+  vec2 base = floor(at);
+  vec2 f = at - base;
+  float a = heightOf(base);
+  float b = heightOf(base + vec2(1.0, 0.0));
+  float c = heightOf(base + vec2(0.0, 1.0));
+  float d = heightOf(base + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
 
 // Brightness 0..1 to colour, along the four inks.
 vec3 inks(float x) {
@@ -65,40 +114,89 @@ vec3 inks(float x) {
   return mix(c, ink3, clamp(x - 2.0, 0.0, 1.0));
 }
 
-// How far p is above the curved edge of a sheet (negative: below it, where the sheet is not).
-float aboveEdge(vec2 p, float turn, float offset, float wave, float waves, float phase) {
-  vec2 q = vec2(cos(turn) * p.x + sin(turn) * p.y, -sin(turn) * p.x + cos(turn) * p.y);
-  float slope = wave * waves * cos(waves * q.x + phase);
-  return (q.y - offset - wave * sin(waves * q.x + phase)) / sqrt(1.0 + slope * slope);
-}
-
-// Lay a sheet over what is there. Like a fold of paper, it is a little brighter just inside its
-// edge, with a broad, quiet sheen falling away from there; and it throws a soft shadow over
-// whatever lies beneath it.
-float laySheet(float under, float d, float body, float edgeWidth) {
-  float covered = smoothstep(-edgeWidth, edgeWidth, d);
-  float shadow = 1.0 - 0.5 * exp(min(d, 0.0) / 0.25);
-  float inside = max(d, 0.0);
-  float lit = body + 0.26 * exp(-inside / 0.4) * smoothstep(0.0, 0.12, inside);
-  return mix(under * shadow, lit, covered);
-}
-
 void main() {
   vec2 pixel = gl_FragCoord.xy;
   float unit = min(size.x, size.y) * 0.5;
   vec2 p = (pixel - size * 0.5) / unit; // -1..1 across the shorter side, y up
-  float edgeWidth = 1.2 / unit;
   float t = time;
 
-  // Two sheets, the lower first. They drift very slowly.
-  float bright = 0.06 + 0.08 * exp(-dot(p - vec2(1.1, -0.7), p - vec2(1.1, -0.7)));
-  bright = laySheet(bright, aboveEdge(p, 0.35, -0.75 + 0.05 * sin(t * 0.07), 0.32, 1.5, t * 0.05), 0.1, edgeWidth);
-  bright = laySheet(bright, aboveEdge(p, -0.55, 0.55, 0.26, 2.0, 1.7 + t * 0.04), 0.13, edgeWidth);
+  // What is printed: how bright, how strongly a contour line runs through here, how much of
+  // the accent ink to lay down, and how light that ink is.
+  float bright = 0.0;
+  float contour = 0.0;
+  float accentCover = 0.0;
+  float accentShade = 1.0;
+
+  // The flow, until the map has loaded (and while it fades in). The pointer pushes it along
+  // first, near where it passes; then the plane is warped, five times over.
+  if (terrainShow < 1.0) {
+    vec2 q = p * 1.25;
+    vec2 fromPointer = (pixel - stir.xy) / unit;
+    q -= stir.zw * exp(-dot(fromPointer, fromPointer) / 0.06);
+    for (int i = 1; i <= 5; i++) {
+      float k = float(i);
+      q += (0.6 / k) * vec2(sin(1.3 * k * q.y + 0.07 * k * t + 1.7 * k), cos(1.1 * k * q.x - 0.06 * k * t + 0.4 * k));
+    }
+    float band = 0.5 + 0.5 * sin(1.7 * (q.x + q.y));            // 0..1 across the marbled bands
+    float crest = 0.5 + 0.5 * sin(1.3 * q.x - 0.9 * q.y + 2.0); // a second reading of the same flow, for the accent
+    bright = 0.05 + 0.2 * band * band + 0.06 * exp(-dot(p - vec2(1.1, -0.7), p - vec2(1.1, -0.7)));
+    accentCover = 0.4 * smoothstep(0.5, 1.0, crest) * (0.4 + 0.6 * band);
+    accentShade = 0.5 + 0.5 * band;
+#ifdef CONTOURS
+    // Contour lines at six levels of the bands (none at the very tops and bottoms, where the
+    // flow is flat and a line would smear into a blot).
+    float level = band * 6.0 + 0.5;
+    contour = 1.0 - smoothstep(0.0, 1.2 * fwidth(level), abs(fract(level + 0.5) - 0.5));
+#endif
+  }
+
+  // The map. Find where this pixel falls on it, then light the ground from the same side as the
+  // ball (so the light leans towards the pointer too), draw contours every 100 m - every fifth
+  // one, at each 500 m, a little stronger, as on a printed map - and print the accent ink on
+  // the ground above the treeline.
+  if (terrainShow > 0.0) {
+    vec2 fromMiddle = pixel - size * 0.5;
+    vec2 m = map.xy + vec2(map.z * fromMiddle.x - map.w * fromMiddle.y, map.w * fromMiddle.x + map.z * fromMiddle.y);
+    float spacing = mapSize.z;
+    float here = heightAt(m);
+    float east = heightAt(m + vec2(spacing, 0.0));
+    float north = heightAt(m + vec2(0.0, spacing));
+    vec3 ground = normalize(vec3(2.0 * (here - east) / spacing, 2.0 * (here - north) / spacing, 1.0)); // slopes steeper than life
+    vec2 across = normalize(map.zw); // the screen's x axis, on the map
+    vec2 lightOnMap = vec2(across.x * light.x - across.y * light.y, across.y * light.x + across.x * light.y);
+    vec3 sun = normalize(vec3(lightOnMap, 0.8));
+    // How much more (or less) light a slope catches than flat ground would: the relief.
+    float shade = clamp(0.5 + 1.4 * (dot(ground, sun) - sun.z), 0.0, 1.0);
+    float high = clamp((here - 300.0) / 1600.0, 0.0, 1.0);
+
+    float mapContour = 0.0;
+#ifdef CONTOURS
+    float level = here / 100.0; // a line every 100 m...
+    float index = 1.0 - step(0.5, mod(floor(level + 0.5), 5.0)); // ...and every fifth, at each 500 m, stronger
+    float width = fwidth(level) * (1.1 + 0.7 * index);
+    mapContour = (1.0 - smoothstep(0.0, width, abs(fract(level + 0.5) - 0.5))) * (0.65 + 0.6 * index);
+#endif
+
+    // Fade out at the edges of the map, should the view ever reach them.
+    vec2 reach = abs(m) / (0.5 * mapSize.xy * mapSize.z);
+    float show = terrainShow * (1.0 - smoothstep(0.92, 1.0, max(reach.x, reach.y)));
+    bright = mix(bright, 0.02 + 0.3 * shade * shade + 0.05 * high, show);
+    contour = mix(contour, mapContour, show);
+    accentCover = mix(accentCover, 0.32 * smoothstep(1350.0, 1600.0, here), show);
+    accentShade = mix(accentShade, 0.55 + 0.45 * shade, show);
+  }
 
   // Darker towards the corners, and quieter around the ball, where the drawing goes.
   vec2 f = (pixel - ball.xy) / unit;
+  float calm = exp(-dot(f, f) / (0.3 + 0.25 * stage)); // 1 at the ball, falling away from it
   bright *= 0.75 + 0.25 * smoothstep(1.9, 0.5, length(p));
-  bright *= 1.0 - (0.35 + 0.3 * stage) * exp(-dot(f, f) / (0.3 + 0.25 * stage));
+  bright *= 1.0 - (0.35 + 0.3 * stage) * calm;
+
+  // Quieter behind the text too, so that it stays easy to read: fully within it, and fading
+  // out over a short distance around it.
+  vec2 outside = max(max(text.xy - pixel, pixel - text.zw), 0.0) / (0.25 * unit);
+  float hush = exp(-dot(outside, outside));
+  bright *= 1.0 - 0.45 * hush;
 
   // The ball. Follow the ray from the camera through this pixel to where it meets the sphere,
   // in perspective just as the drawing on top is.
@@ -116,27 +214,27 @@ void main() {
   float shine = pow(max(dot(reflect(-towardsLight, normal), vec3(0.0, 0.0, 1.0)), 0.0), 28.0);
   float ballBright = 0.08 + 0.34 * lambert + 0.12 * rim * (0.35 + 0.65 * (1.0 - lambert)) + 0.12 * shine;
 
-  // The globe's land, looked up by latitude and longitude.
-  float tint = 0.0;  // how much of the accent ink the dots take here
-  float snow = 0.0;  // ...and how much of the palest
-  if (globeShow > 0.0 && onBall > 0.0) {
-    vec3 g = toGlobe * normal;
-    vec2 where = vec2(atan(g.x, g.z) / (2.0 * PI) + 0.5, asin(clamp(g.y, -1.0, 1.0)) / PI + 0.5);
-    float cell = texture2D(earth, where).r * 255.0;
-    float land = smoothstep(126.0, 130.0, cell);
-    float height = clamp((cell - 128.0) / 127.0, 0.0, 1.0);
-    float depth = clamp((127.0 - cell) / 127.0, 0.0, 1.0);
-    float sea = ballBright * (0.75 - 0.15 * depth);
-    float ground = ballBright * 0.85 + 0.1 + 0.4 * sqrt(height);
-    ballBright = mix(ballBright, mix(sea, ground, land), globeShow);
-    tint = globeShow * land * (0.3 + 0.7 * smoothstep(0.0, 0.5, height));
-    snow = globeShow * land * smoothstep(0.55, 0.85, height);
-  }
+  // The globe: the Earth in its own colours, from a photograph (NASA's Blue Marble), lit like
+  // the ball. It is looked up by longitude and latitude. Where the photograph's two edges meet,
+  // the longitude jumps from one side to the other, which would make the graphics card take
+  // its blurriest copy along that line and leave a seam; so it is looked up a second way too,
+  // with the jump on the far side of the globe, and whichever of the two is smooth here is used.
+  // (This is worked out for every pixel, on the ball or not: the graphics card can only tell how
+  // fast a lookup changes when all its neighbours take part.)
+  vec3 g = toGlobe * normal;
+  float across = atan(g.x, g.z) / (2.0 * PI);
+  vec2 where = vec2(across + 0.5, 0.5 - asin(clamp(g.y, -1.0, 1.0)) / PI);
+#ifdef CONTOURS
+  where.x = fwidth(across + 0.5) <= fwidth(fract(across + 1.0)) ? across + 0.5 : fract(across + 1.0);
+#endif
+  vec3 photo = texture2D(earthPhoto, where).rgb;
+  vec3 earthLit = photo * (0.2 + 1.0 * lambert) + 0.07 * rim * vec3(0.5, 0.7, 1.0) + 0.12 * shine;
+  float photoShow = globeShow * earthShow * onBall;
 
   float halo = ballShow * 0.06 * exp(-max(length(s) - outline, 0.0) * 4.0) * step(outline, length(s));
   bright = mix(bright + halo, ballBright, onBall);
-  tint *= onBall;
-  snow *= onBall;
+  // On the globe, the dots follow the photograph's brightness.
+  bright = mix(bright, dot(earthLit, vec3(0.3, 0.59, 0.11)) * 1.2, photoShow);
 
   // The halftone screen. Each dot is a touch lighter than the ink around it.
   vec2 g2 = mat2(0.7071, 0.7071, -0.7071, 0.7071) * pixel / pitch;
@@ -145,8 +243,21 @@ void main() {
   float radius = 0.56 * sqrt(tone) * (1.0 + 0.1 * (hash(floor(g2)) - 0.5));
   float blur = 0.8 / pitch;
   float inDot = 1.0 - smoothstep(radius - blur, radius + blur, length(cell2));
-  vec3 dotInk = mix(mix(inks(tone + 0.1), accent, tint), ink3, snow);
-  vec3 colour = mix(inks(tone - 0.08), dotInk, inDot);
+  vec3 colour = mix(inks(tone - 0.08), inks(tone + 0.1), inDot);
+  // ...and on the globe, both the dots and the ground between them take the photograph's colours.
+  vec3 earthPrint = mix(earthLit * 0.55, min(earthLit * 1.35, vec3(1.0)), inDot);
+  colour = mix(colour, earthPrint, photoShow);
+
+  // Off the ball: the contour lines, faint, and the accent ink's own screen.
+  float open = (1.0 - onBall) * (1.0 - 0.85 * calm) * (1.0 - 0.8 * hush);
+  colour = mix(colour, ink3, 0.17 * contour * open);
+  vec2 ga = mat2(0.9659, 0.2588, -0.2588, 0.9659) * pixel / (pitch * 1.15);
+  // (The accent clears right out of the quiet places: a few faint dots left there would only
+  // read as specks.)
+  float accentOpen = (1.0 - onBall) * (1.0 - smoothstep(0.15, 0.6, calm)) * (1.0 - smoothstep(0.2, 0.7, hush));
+  float accentRadius = 0.56 * sqrt(accentCover * accentOpen);
+  float inAccent = 1.0 - smoothstep(accentRadius - blur, accentRadius + blur, length(fract(ga) - 0.5));
+  colour = mix(colour, accent * accentShade, 0.85 * inAccent);
 
   colour += (hash(pixel + fract(t) * 97.0) - 0.5) * 0.02; // grain
   gl_FragColor = vec4(colour, 1.0);
@@ -167,7 +278,7 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
   };
   const program = gl.createProgram()!;
   gl.attachShader(program, compile(gl.VERTEX_SHADER, VERTEX));
-  gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAGMENT));
+  gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAGMENT(gl.getExtension('OES_standard_derivatives') !== null)));
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? 'program');
   gl.useProgram(program);
@@ -178,16 +289,6 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
   const corner = gl.getAttribLocation(program, 'corner');
   gl.enableVertexAttribArray(corner);
   gl.vertexAttribPointer(corner, 2, gl.FLOAT, false, 0, 0);
-
-  // The earth, as a one-channel texture, smoothly interpolated between cells. (Its width is not
-  // a power of two, so WebGL 1 cannot wrap it round; the seam it leaves is in mid-Pacific.)
-  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
-  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, EARTH_WIDTH, EARTH_HEIGHT, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, earthCells());
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
   const uniform = (name: string) => gl.getUniformLocation(program, name);
   const at = {
@@ -201,11 +302,64 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
     globeShow: uniform('globeShow'),
     toGlobe: uniform('toGlobe'),
     light: uniform('light'),
+    stir: uniform('stir'),
+    text: uniform('text'),
     stage: uniform('stage'),
+    terrainShow: uniform('terrainShow'),
+    map: uniform('map'),
+    earthShow: uniform('earthShow'),
   };
-  gl.uniform1i(uniform('earth'), 0);
+  gl.uniform1i(uniform('earthPhoto'), 0);
+  gl.uniform1i(uniform('terrain'), 1);
+  gl.uniform3f(uniform('mapSize'), TERRAIN.width, TERRAIN.height, TERRAIN.texel);
 
-  return ({ width, height, pixelRatio, time, plate, ball, globe, light, stage }) => {
+  // Both pictures arrive as images, after the page is up, and each fades in once it is there.
+  // Neither is colour-corrected on the way to the graphics card: the map's colours are not
+  // colours but numbers (its heights), which must arrive exactly as stored.
+  let now = 0;
+  const load = (unit: number, url: string, setUp: (image: HTMLImageElement) => void) => {
+    const loaded = { at: -1 }; // when it arrived (seconds of animation time), once it has
+    const image = new Image();
+    image.onload = () => {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      setUp(image);
+      gl.activeTexture(gl.TEXTURE0);
+      loaded.at = now;
+    };
+    image.src = import.meta.env.BASE_URL + url;
+    return () => (loaded.at < 0 ? 0 : Math.min(1, (now - loaded.at) / FADE_IN));
+  };
+
+  // The map's heights: looked up pixel by pixel (the shader blends them itself; see heightAt).
+  const mapShown = load(1, TERRAIN.url, (image) => {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, image);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  });
+
+  // The Earth's photograph: smoothed, with smaller copies for when it is shown small, and
+  // wrapping round from east to west. (Its sides are powers of two, which WebGL 1 needs for both.)
+  const earthShown = load(0, 'earth/blue-marble.jpg', (image) => {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, image);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  });
+
+  return ({ width, height, pixelRatio, time, plate, ball, globe, light, stir, text, stage, map }) => {
+    now = time;
+    const mapShow = mapShown();
+    gl.uniform1f(at.terrainShow, mapShow);
+    gl.uniform1f(at.earthShow, earthShown());
+    const metres = map.metresPerPixel / pixelRatio;
+    gl.uniform4f(at.map, map.x, map.y, Math.cos(map.angle) * metres, Math.sin(map.angle) * metres);
     const w = Math.round(width * pixelRatio);
     const h = Math.round(height * pixelRatio);
     if (canvas.width !== w || canvas.height !== h) {
@@ -225,7 +379,23 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
     // frame to the world gives it the transpose: the turn from the world to the globe's frame.
     gl.uniformMatrix3fv(at.toGlobe, false, globe.turn);
     gl.uniform2f(at.light, light[0], light[1]);
+    // The pointer pushes the flow the way it is moving, about as far as it travels in a fifth of
+    // a second (in the shader's units, where half the shorter side of the page is 1), but never
+    // more than half a unit.
+    const unit = Math.min(width, height) / 2;
+    let [pushX, pushY] = [(0.2 * 1.25 * stir.vx) / unit, (-0.2 * 1.25 * stir.vy) / unit];
+    const push = Math.hypot(pushX, pushY);
+    if (push > 0.5) [pushX, pushY] = [(pushX * 0.5) / push, (pushY * 0.5) / push];
+    gl.uniform4f(at.stir, stir.x * pixelRatio, h - stir.y * pixelRatio, pushX, pushY);
+    gl.uniform4f(
+      at.text,
+      text.x * pixelRatio,
+      h - (text.y + text.height) * pixelRatio,
+      (text.x + text.width) * pixelRatio,
+      h - text.y * pixelRatio,
+    );
     gl.uniform1f(at.stage, stage);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return mapShow;
   };
 }
