@@ -13,6 +13,7 @@ export interface Plate {
   inks: [Colour, Colour, Colour, Colour]; // darkest to lightest
   line: Colour; // the graph's edges and vertices
   accent: Colour; // whatever is singled out: the chosen edge, a change, the dual graph
+  hint?: Colour; // a second ink, for one of the colouring's four tints (the accent, if none is given)
 }
 
 export type View = 'planar' | 'sphere' | 'dual' | 'colours' | 'globe';
@@ -30,17 +31,19 @@ export const PLATES: Record<View, Plate> = {
     line: [236, 232, 225],
     accent: [255, 158, 64],
   },
-  // Plum greys, with magenta (the dual graph is drawn in it).
+  // Violet greys, with an orchid pink (the dual graph is drawn in it).
   dual: {
-    inks: [[13, 11, 13], [33, 29, 33], [84, 76, 84], [210, 202, 210]],
-    line: [235, 230, 235],
-    accent: [255, 92, 176],
+    inks: [[12, 11, 14], [32, 29, 37], [82, 76, 92], [208, 202, 216]],
+    line: [234, 230, 240],
+    accent: [232, 104, 236],
   },
-  // Rose greys, with signal red.
+  // Moss greys, with a forest green (the four colours are screens of it), and a hint of ice blue
+  // for one of them. Each time the colouring comes round, it takes turns with COLOURS_RED below.
   colours: {
-    inks: [[13, 11, 11], [35, 30, 29], [88, 77, 75], [214, 204, 202]],
-    line: [237, 231, 230],
-    accent: [255, 74, 52],
+    inks: [[10, 12, 10], [29, 34, 29], [74, 86, 74], [201, 211, 200]],
+    line: [230, 237, 229],
+    accent: [62, 166, 70],
+    hint: [82, 168, 140],
   },
   // For the photographs: night greys, with the warm light of the sun (the pins themselves take
   // the colour of the light where they stand - see globe.ts).
@@ -51,10 +54,26 @@ export const PLATES: Record<View, Plate> = {
   },
 };
 
+// The colouring's other plate: rose greys, with signal red.
+export const COLOURS_RED: Plate = {
+  inks: [[13, 11, 11], [35, 30, 29], [88, 77, 75], [214, 204, 202]],
+  line: [237, 231, 230],
+  accent: [255, 74, 52],
+};
+
+// A faint twilight blue in the paper. Every plate's three darker inks lean a touch towards the
+// deep blue of dusk - by a few levels of blue, so that they still read as greys, each with its
+// own faint tint - while the lightest ink, the text's, is left as it is.
+const TWILIGHT: Colour[] = [[0, 0, 2], [-1, 0, 3], [-1, 0, 3], [0, 0, 0]];
+for (const plate of [...Object.values(PLATES), COLOURS_RED]) {
+  plate.inks.forEach((ink, i) => ink.forEach((value, j) => (ink[j] = Math.max(0, value + TWILIGHT[i][j]))));
+}
+
 export const copyPlate = (plate: Plate): Plate => ({
   inks: plate.inks.map((ink) => [...ink]) as Plate['inks'],
   line: [...plate.line],
   accent: [...plate.accent],
+  hint: [...(plate.hint ?? plate.accent)],
 });
 
 /** Move `plate` a fraction t of the way towards `target`, in place. */
@@ -63,6 +82,7 @@ export function blendTowards(plate: Plate, target: Plate, t: number): void {
   plate.inks.forEach((ink, i) => blend(ink, target.inks[i]));
   blend(plate.line, target.line);
   blend(plate.accent, target.accent);
+  if (plate.hint) blend(plate.hint, target.hint ?? target.accent);
 }
 
 /** A colour a fraction x (0..1) of the way along the plate's inks, from darkest to lightest. */

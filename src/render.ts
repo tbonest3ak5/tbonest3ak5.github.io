@@ -358,7 +358,7 @@ function along(points: Vec3[], index: number): Vec3 {
 //
 // The four colours are four tints of one ink, the way a printer gets several tones out of a
 // single colour: the plate's accent, printed as a screen of dots at four different coverages,
-// on the dark paper of the page.
+// on the dark paper of the page. (A plate may give one of them - the third - a second ink: its hint.)
 
 const TINTS = [0.15, 0.35, 0.6, 0.85]; // how much of the paper each colour's dots cover
 const SCREEN_PITCH = 4; // CSS pixels between dots
@@ -369,12 +369,12 @@ let screenCache: { key: string; patterns: CanvasPattern[] } | null = null;
  * The four tint screens, as repeating patterns. They are made again only when the ink or the
  * screen's pixel density changes.
  */
-function tintScreens(ctx: CanvasRenderingContext2D, ink: Colour, paper: Colour): CanvasPattern[] {
+function tintScreens(ctx: CanvasRenderingContext2D, ink: Colour, hint: Colour, paper: Colour): CanvasPattern[] {
   const pixelRatio = ctx.getTransform().a;
-  const key = `${pixelRatio} ${css(ink)} ${css(paper)}`;
+  const key = `${pixelRatio} ${css(ink)} ${css(hint)} ${css(paper)}`;
   if (screenCache?.key === key) return screenCache.patterns;
   const size = Math.max(3, Math.round(SCREEN_PITCH * pixelRatio));
-  const patterns = TINTS.map((coverage) => {
+  const patterns = TINTS.map((coverage, i) => {
     const tile = document.createElement('canvas');
     tile.width = tile.height = size;
     const tileCtx = tile.getContext('2d')!;
@@ -382,7 +382,7 @@ function tintScreens(ctx: CanvasRenderingContext2D, ink: Colour, paper: Colour):
     tileCtx.fillRect(0, 0, size, size);
     // A dot whose area is the coverage (past about 78% neighbouring dots run into each other,
     // as they do in print, so the dot is drawn clipped to its cell).
-    tileCtx.fillStyle = css(ink);
+    tileCtx.fillStyle = css(i === 2 ? hint : ink);
     tileCtx.beginPath();
     tileCtx.arc(size / 2, size / 2, Math.sqrt(coverage / Math.PI) * size, 0, TAU);
     tileCtx.fill();
@@ -395,7 +395,7 @@ function tintScreens(ctx: CanvasRenderingContext2D, ink: Colour, paper: Colour):
 }
 
 function drawColours(ctx: CanvasRenderingContext2D, graph: Graph, view: View, colours: ColourLayer, plate: Plate, fade: number): void {
-  const screens = tintScreens(ctx, plate.accent, inkAt(plate, 0.08));
+  const screens = tintScreens(ctx, plate.accent, plate.hint ?? plate.accent, inkAt(plate, 0.08));
 
   colours.faces.list.forEach((face, f) => {
     if (colours.show[f] < 0.005) return;

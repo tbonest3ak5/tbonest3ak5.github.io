@@ -1,8 +1,8 @@
 /* The plate's colours are set on the root by the script as the views change (see plates.ts);
    these are the first plate's, for before it runs. */
 :root {
-  --ink0: rgb(10, 11, 15);
-  --ink1: rgb(30, 33, 42);
+  --ink0: rgb(10, 11, 17);
+  --ink1: rgb(29, 33, 45);
   --ink2: rgb(78, 84, 100);
   --ink3: rgb(200, 205, 216);
   --line: rgb(228, 231, 238);

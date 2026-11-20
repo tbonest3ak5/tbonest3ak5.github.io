@@ -44,7 +44,7 @@ import { type Scene, draw } from './render';
 import { type GlobeLayer, PHOTOS, drawGlobe } from './globe';
 import { createBackdrop } from './backdrop';
 import { drawSummits, mapViewAt } from './terrain';
-import { type View as Mode, type Colour, PLATES, blendTowards, copyPlate, css, mix, sunColour } from './plates';
+import { type View as Mode, type Colour, COLOURS_RED, PLATES, blendTowards, copyPlate, css, mix, sunColour } from './plates';
 import { type View, makeFrame, reach, mirrorThrough } from './view';
 import {
   type Vec2, type Vec3, type Mat3,
@@ -89,6 +89,8 @@ const EDGE_GROW_SECONDS = 1.6; // slow enough to follow, with a dozen changes ha
 const GLOW_SECONDS = 2; // how long a changed edge takes to fade from the accent back to the line colour
 const SLIDE_SECONDS = 1.8;
 const PLATE_SECONDS = 0.9; // how quickly one plate fades into the next (the time to get most of the way)
+// The colouring takes turns between two plates, green and then red: this counts its rounds.
+let colourings = 0;
 const BACKGROUND_BUDGET = 2; // milliseconds a frame that work done ahead of time may take
 
 // The dual and the colours arrive as a sweep that starts on the side facing us and travels round
@@ -278,6 +280,7 @@ function enter(next: Phase): void {
     scene.dual!.grow.fill(1);
     scene.dual!.show.fill(1);
   } else if (phase === 'toColours') {
+    colourings += 1;
     const { faces } = dualNow();
     scene.colours = { faces, colour: fourColour(graph, faces), show: new Float32Array(faces.list.length) };
   } else if (phase === 'colours') {
@@ -492,7 +495,8 @@ function update(dt: number): void {
     if (done) scene.pulls.delete(vertex);
   }
 
-  blendTowards(scene.plate, PLATES[MODE[phase]], 1 - Math.exp(-dt / PLATE_SECONDS));
+  const target = MODE[phase] === 'colours' && colourings % 2 === 0 ? COLOURS_RED : PLATES[MODE[phase]];
+  blendTowards(scene.plate, target, 1 - Math.exp(-dt / PLATE_SECONDS));
   pointer.strength += ((pointer.active ? 1 : 0) - pointer.strength) * Math.min(1, dt * 3);
   workAhead();
 }
