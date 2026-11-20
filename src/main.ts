@@ -44,7 +44,7 @@ import { type Scene, draw } from './render';
 import { type GlobeLayer, PHOTOS, drawGlobe } from './globe';
 import { createBackdrop } from './backdrop';
 import { drawSummits, mapViewAt } from './terrain';
-import { type View as Mode, PLATES, blendTowards, copyPlate, css } from './plates';
+import { type View as Mode, type Colour, PLATES, blendTowards, copyPlate, css, mix, sunColour } from './plates';
 import { type View, makeFrame, reach, mirrorThrough } from './view';
 import {
   type Vec2, type Vec3, type Mat3,
@@ -599,26 +599,26 @@ function render(): void {
         sky: { show: smoothstep(0, 1, sky.show), dusk: evening.dusk, bearing: (evening.bearing * Math.PI) / 180 },
       })
     : 0;
-  showPlate();
+  showPlate(mix(scene.plate.accent, sunColour(evening.dusk), smoothstep(0, 1, sky.show)));
 
   ctx.clearRect(0, 0, width, height);
 
   drawSummits(ctx, map, width, height, scene.plate.line, mapShow, avoid);
 
   if (scene.fade > 0) draw(ctx, scene, size);
-  if (globe.show > 0) drawGlobe(ctx, view, scene.plate, globe, Math.max(2.4, Math.min(3.8, size * 0.004)));
+  if (globe.show > 0) drawGlobe(ctx, view, scene.plate, globe, Math.max(2.4, Math.min(3.8, size * 0.004)), light);
 }
 
 /** Hand the plate's colours to the page around the canvas (the text and printer's marks). */
 let shownPlate = '';
-function showPlate(): void {
+function showPlate(glow: Colour): void {
   const { inks, line, accent } = scene.plate;
-  const values = [...inks.map((ink) => css(ink)), css(line), css(accent)];
+  const values = [...inks.map((ink) => css(ink)), css(line), css(accent), css(glow)];
   const key = values.join();
   if (key === shownPlate) return;
   shownPlate = key;
   const style = document.documentElement.style;
-  values.forEach((value, i) => style.setProperty(['--ink0', '--ink1', '--ink2', '--ink3', '--line', '--accent'][i], value));
+  values.forEach((value, i) => style.setProperty(['--ink0', '--ink1', '--ink2', '--ink3', '--line', '--accent', '--glow'][i], value));
 }
 
 /**

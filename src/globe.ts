@@ -5,9 +5,9 @@
 // surface on a short stem, with a small boxed preview of its photograph beside it while it
 // faces us.
 
-import { type Plate, type Colour, css } from './plates';
+import { type Plate, type Colour, css, mix } from './plates';
 import { type View, onSphere, project } from './view';
-import { type Vec3, type Mat3, smoothstep, transform } from './vec';
+import { type Vec3, type Mat3, smoothstep, transform, normalize } from './vec';
 
 export interface Photo {
   place: string;
@@ -59,14 +59,29 @@ const PREVIEW = { width: 46, height: 31, gap: 16 }; // CSS pixels, on a large sc
 const LEVELS = 12;
 const TAU = Math.PI * 2;
 
+// A pin takes the colour of the light where it stands: warm sunlight on the day side of the
+// globe, pale moonlight on the night side, and between the two across the dusk.
+const DAY: Colour = [255, 206, 138];
+const NIGHT: Colour = [146, 170, 255];
+const SHADES = 8; // steps between them, so that each preview's halftone can be made once and kept
+
 // Lines of latitude every 30 degrees, and meridians every 30 degrees, each as points every 3 degrees.
 const GRATICULE: Vec3[][] = [
   ...[-60, -30, 0, 30, 60].map((lat) => Array.from({ length: 121 }, (_, i) => onGlobe(lat, i * 3))),
   ...Array.from({ length: 12 }, (_, m) => Array.from({ length: 61 }, (_, i) => onGlobe(-90 + i * 3, m * 30))),
 ];
 
-export function drawGlobe(ctx: CanvasRenderingContext2D, view: View, plate: Plate, globe: GlobeLayer, baseRadius: number): void {
+export function drawGlobe(
+  ctx: CanvasRenderingContext2D,
+  view: View,
+  plate: Plate,
+  globe: GlobeLayer,
+  baseRadius: number,
+  light: [number, number],
+): void {
   const place = (p: Vec3) => transform(globe.frame, p); // from the globe's frame to the sphere's
+  // The globe's sun, as the backdrop lights the photograph (see globeSun there), in the world.
+  const sun = normalize([1.8 * light[0], 1.8 * light[1], 0.45]);
   ctx.lineCap = 'round';
 
   // The lines, faint, and only on the side facing us.
@@ -101,6 +116,9 @@ export function drawGlobe(ctx: CanvasRenderingContext2D, view: View, plate: Plat
     const near = smoothstep(0, 0.35, at.facing);
     const lift = 1 + PIN_HEIGHT * rise;
     const [hx, hy] = project(view, [base[0] * lift, base[1] * lift, base[2] * lift]);
+    const up = transform(view.rot, base);
+    const daylight = smoothstep(-0.1, 0.25, up[0] * sun[0] + up[1] * sun[1] + up[2] * sun[2]);
+    const shade = mix(NIGHT, DAY, Math.round(daylight * SHADES) / SHADES);
 
     // The stem, and the head.
     ctx.strokeStyle = css(plate.line, 0.7 * near);
@@ -115,7 +133,7 @@ export function drawGlobe(ctx: CanvasRenderingContext2D, view: View, plate: Plat
     ctx.fill();
     ctx.beginPath();
     ctx.arc(hx, hy, radius, 0, TAU);
-    ctx.fillStyle = css(plate.accent, near);
+    ctx.fillStyle = css(shade, near);
     ctx.fill();
 
     // The preview: a small box out beyond the head, away from the middle of the globe, shown
@@ -129,13 +147,20 @@ export function drawGlobe(ctx: CanvasRenderingContext2D, view: View, plate: Plat
     const cx = hx + Math.cos(away) * (PREVIEW.gap * fit + width / 2);
     const cy = hy + Math.sin(away) * (PREVIEW.gap * fit + height / 2);
     const box = { photo: i, x: cx - width / 2, y: cy - height / 2, width, height };
-    drawPreview(ctx, plate, box, show, [hx, hy]);
+    drawPreview(ctx, plate, shade, box, show, [hx, hy]);
     globe.previews.push(box);
   }
 }
 
-/** A placeholder preview: a little print in the accent ink, with a hairline frame and a leader to its pin. */
-function drawPreview(ctx: CanvasRenderingContext2D, plate: Plate, box: Preview, show: number, pin: [number, number]): void {
+/** A placeholder preview: a little print in its pin's colour, with a hairline frame and a leader to its pin. */
+function drawPreview(
+  ctx: CanvasRenderingContext2D,
+  plate: Plate,
+  ink: Colour,
+  box: Preview,
+  show: number,
+  pin: [number, number],
+): void {
   const { x, y, width, height } = box;
   const nearest: [number, number] = [Math.max(x, Math.min(x + width, pin[0])), Math.max(y, Math.min(y + height, pin[1]))];
   ctx.strokeStyle = css(plate.line, 0.35 * show);
@@ -148,20 +173,22 @@ function drawPreview(ctx: CanvasRenderingContext2D, plate: Plate, box: Preview, 
   ctx.globalAlpha = show;
   ctx.fillStyle = css(plate.inks[1]);
   ctx.fillRect(x, y, width, height);
-  ctx.fillStyle = dots(ctx, plate.accent);
+  ctx.fillStyle = dots(ctx, ink);
   ctx.fillRect(x, y, width, height);
   ctx.strokeStyle = css(plate.line, 0.55);
   ctx.strokeRect(x - 2.5, y - 2.5, width + 5, height + 5);
   ctx.globalAlpha = 1;
 }
 
-let dotCache: { key: string; pattern: CanvasPattern } | null = null;
+const dotCache = new Map<string, CanvasPattern>(); // one per shade of pin
 
 /** A fine halftone of the given ink, fading from full on one side to nothing on the other. */
 function dots(ctx: CanvasRenderingContext2D, ink: Colour): CanvasPattern {
   const pixelRatio = ctx.getTransform().a;
   const key = `${pixelRatio} ${css(ink)}`;
-  if (dotCache?.key === key) return dotCache.pattern;
+  const kept = dotCache.get(key);
+  if (kept) return kept;
+  if (dotCache.size > 4 * (SHADES + 1)) dotCache.clear(); // (the screen's pixel ratio changed)
   const pitch = Math.round(3.5 * pixelRatio);
   const tile = document.createElement('canvas');
   tile.width = tile.height = pitch * 16;
@@ -177,6 +204,6 @@ function dots(ctx: CanvasRenderingContext2D, ink: Colour): CanvasPattern {
   }
   const pattern = ctx.createPattern(tile, 'repeat')!;
   pattern.setTransform(new DOMMatrix().scaleSelf(1 / pixelRatio));
-  dotCache = { key, pattern };
+  dotCache.set(key, pattern);
   return pattern;
 }

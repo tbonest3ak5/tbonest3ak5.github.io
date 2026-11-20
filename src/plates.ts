@@ -5,7 +5,7 @@
 // The inks are kept quiet: near-black to soft grey, each only faintly tinted. The colour of a
 // view is all in its accent, which is kept for whatever is singled out.
 
-import { lerp } from './vec';
+import { lerp, smoothstep } from './vec';
 
 export type Colour = [number, number, number];
 
@@ -42,11 +42,12 @@ export const PLATES: Record<View, Plate> = {
     line: [237, 231, 230],
     accent: [255, 74, 52],
   },
-  // For the photographs: sea greys, with a pale jade.
+  // For the photographs: night greys, with the warm light of the sun (the pins themselves take
+  // the colour of the light where they stand - see globe.ts).
   globe: {
-    inks: [[10, 12, 12], [29, 34, 34], [76, 88, 87], [200, 210, 208]],
-    line: [228, 236, 234],
-    accent: [96, 214, 176],
+    inks: [[10, 11, 14], [30, 32, 39], [80, 85, 97], [204, 207, 214]],
+    line: [232, 233, 238],
+    accent: [255, 206, 138],
   },
 };
 
@@ -69,6 +70,18 @@ export function inkAt(plate: Plate, x: number): Colour {
   const scaled = Math.max(0, Math.min(1, x)) * 3;
   const i = Math.min(2, Math.floor(scaled));
   return mix(plate.inks[i], plate.inks[i + 1], scaled - i);
+}
+
+/**
+ * The colour of the low sun's light on the map behind the photographs, through the evening
+ * (dusk 0 by day, 1 at night): peach by day, then rose, magenta and violet through the
+ * alpenglow. The same as sunColour in backdrop.ts's shader, which lights the map with it.
+ */
+export function sunColour(dusk: number): Colour {
+  let c: Colour = mix([255, 168, 153], [255, 122, 158], smoothstep(0.1, 0.35, dusk));
+  c = mix(c, [240, 102, 189], smoothstep(0.35, 0.55, dusk));
+  c = mix(c, [168, 107, 230], smoothstep(0.55, 0.75, dusk));
+  return mix(c, [128, 102, 235], smoothstep(0.75, 0.9, dusk));
 }
 
 export const css = (c: Colour, alpha = 1): string =>
