@@ -39,22 +39,17 @@ body {
   position: fixed;
   left: var(--edge);
   right: var(--edge);
-  bottom: calc(var(--edge) + 28px);
-  max-height: 54dvh;
+  top: 35dvh; /* below the ball */
+  bottom: calc(var(--edge) + 76px); /* clear of the map's legend, five lines tall on a phone */
   overflow: hidden;
   font: 400 14px/1.5 var(--mono);
 }
 
 .wide .panel {
   right: auto;
-  bottom: auto;
-  top: 50%;
   width: min(30vw, 380px);
-  max-height: none;
-  transform: translateY(-50%);
 }
 
-.eyebrow,
 h2 {
   margin: 0 0 14px;
   font: var(--small);
@@ -70,23 +65,28 @@ h1 {
 }
 
 .lede {
-  margin: 0 0 clamp(18px, 4vh, 36px);
+  margin: 0 0 clamp(16px, 3vh, 28px);
   max-width: 34ch;
   opacity: 0.75;
 }
 
-.jobs {
+/* A heading that follows a list (Experience, after Education) needs a little room above it. */
+.entries + h2 {
+  margin-top: 16px;
+}
+
+.entries {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.jobs li {
+.entries li {
   border-top: 1px solid color-mix(in srgb, var(--line) 14%, transparent);
 }
 
 /* Each row is a link to the company's site. */
-.jobs a {
+.entries a {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -134,24 +134,55 @@ h1 {
     opacity 0.35s ease;
 }
 
-.jobs a:hover .mark::before,
-.jobs a:focus-visible .mark::before {
+.entries a:hover .mark::before,
+.entries a:focus-visible .mark::before {
   opacity: 1;
 }
 
-.jobs a:hover .logo,
-.jobs a:focus-visible .logo {
+.entries a:hover .logo,
+.entries a:focus-visible .logo {
   color: var(--brand-fg);
   opacity: 1;
 }
 
-.jobs a:hover .job,
-.jobs a:focus-visible .job {
+.entries a:hover .job,
+.entries a:focus-visible .job {
   opacity: 0.9;
 }
 
+/* Waterloo's crest has three colours rather than one: printed in the ink it is the shield's
+   outline, chevron and lions, with the field left empty; pointed at, the field turns gold, the
+   lions red and the lines black, as on the university's seal. */
+/* The shield is tall and narrow, so it is set a touch larger than the other marks to hold its own. */
+.crest {
+  transform: scale(1.15);
+}
+
+.crest path {
+  transition: fill 0.35s ease;
+}
+
+.crest .field {
+  fill: transparent;
+}
+
+.entries a:hover .crest .field,
+.entries a:focus-visible .crest .field {
+  fill: #ffd54f;
+}
+
+.entries a:hover .crest .lions,
+.entries a:focus-visible .crest .lions {
+  fill: #ba0c2f;
+}
+
+.entries a:hover .crest .lines,
+.entries a:focus-visible .crest .lines {
+  fill: #111111;
+}
+
 /* Keyboard focus also gets a quiet ring, so it is clear which row is reached. */
-.jobs a:focus-visible {
+.entries a:focus-visible {
   box-shadow: inset 0 -1px 0 var(--accent);
 }
 
@@ -198,12 +229,7 @@ body:not([data-chapter='graph']) #modes {
   transition: opacity 0.9s ease;
 }
 
-/* The plate numeral, then a rule that lengthens and takes the accent for the current view. */
-#modes span {
-  width: 3.2em;
-  letter-spacing: 0.08em;
-}
-
+/* After each name, a rule that lengthens and takes the accent for the current view. */
 #modes li::after {
   content: '';
   align-self: center;
@@ -222,60 +248,65 @@ body:not([data-chapter='graph']) #modes {
   width: 36px;
 }
 
-/* --- The scene markers ----------------------------------------------------------------------- */
+/* --- The scene word -------------------------------------------------------------------------- */
+/* One word, PHOTOGRAPHS, for both scenes: in the graph scene only its GRAPHS is lit (bold, with
+   an accent rule beneath); in the photo scene, all of it. Pressing it moves to the other scene.
+   (The type is monospaced, so the word does not shift as its weight changes.) */
 
 #chapters {
   position: fixed;
   right: var(--edge);
   top: var(--edge);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
 }
 
 #chapters button {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 0;
+  padding: 4px 0;
   border: 0;
   background: none;
   color: inherit;
-  font: var(--small);
-  letter-spacing: 0.16em;
+  font: 500 12px/1 var(--mono);
+  letter-spacing: 0.22em;
   text-transform: uppercase;
-  opacity: 0.4;
   cursor: pointer;
-  transition: opacity 0.5s ease;
-}
-
-#chapters button:hover,
-#chapters button:focus-visible {
-  opacity: 0.75;
 }
 
 #chapters span {
+  opacity: 0.35;
+  text-decoration: underline 1px transparent;
+  text-underline-offset: 6px;
+  transition:
+    opacity 0.6s ease,
+    text-decoration-color 0.6s ease;
+}
+
+#chapters button:hover span,
+#chapters button:focus-visible span {
   opacity: 0.6;
 }
 
-body[data-chapter='graph'] #chapters [data-chapter='graph'],
-body[data-chapter='photos'] #chapters [data-chapter='photos'] {
+body[data-chapter='graph'] #chapters .graphs,
+body[data-chapter='photos'] #chapters span {
   opacity: 1;
+  font-weight: 700;
+  text-decoration-color: var(--accent);
 }
 
-/* A short rule after the current scene. */
-#chapters button::after {
-  content: '';
-  width: 0;
-  height: 1px;
-  background: var(--accent);
-  transition: width 0.6s ease;
+/* On a wide screen the right-hand side is for the pictures: the scene word, and under it the
+   index of views, set flush right with the rule growing out to the left. (On a tall screen the
+   index stays top left, out of the ball's way, with the text about me below the ball.) */
+.wide #modes {
+  left: auto;
+  right: var(--edge);
+  top: calc(var(--edge) + 34px);
 }
 
-body[data-chapter='graph'] #chapters [data-chapter='graph']::after,
-body[data-chapter='photos'] #chapters [data-chapter='photos']::after {
-  width: 24px;
+.wide #modes li {
+  flex-direction: row-reverse;
+}
+
+.wide #modes li::after {
+  margin-left: 0;
+  margin-right: 12px;
 }
 
 /* --- Printer's marks ------------------------------------------------------------------------- */
@@ -285,23 +316,12 @@ body[data-chapter='photos'] #chapters [data-chapter='photos']::after {
   user-select: none;
 }
 
-.target {
-  position: fixed;
-  bottom: var(--edge);
-  left: var(--edge);
-  width: 20px;
-  height: 20px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 0.9;
-  opacity: 0.35;
-}
-
-/* The map's legend, beside the target: where it is, and where its heights come from. */
+/* The map's legend: where it is, and where its heights come from. */
 .legend {
   position: fixed;
   bottom: var(--edge);
-  left: calc(var(--edge) + 32px);
+  left: var(--edge);
+  right: calc(var(--edge) + 72px); /* (clear of the colour bar) */
   margin: 0;
   font: 500 9px/1.45 var(--mono);
   letter-spacing: 0.12em;
@@ -340,6 +360,104 @@ body:not(.wide) .lede {
   margin-bottom: 16px;
 }
 
-body:not(.wide) .jobs a {
+body:not(.wide) .entries a {
   padding: 4px 0;
+}
+
+/* On a wide screen there is room to set the experience a size larger. The panel is centred in
+   the space above the map's legend at the bottom, so it can grow without running into it. */
+.wide .panel {
+  top: var(--edge);
+  bottom: calc(var(--edge) + 40px);
+  width: min(34vw, 460px);
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center; /* (if the contents are scaled down to fit, from the top) */
+  transform: none;
+}
+
+.wide .entries a {
+  gap: 16px;
+  padding: 8px 0;
+}
+
+.wide .mark {
+  width: 44px;
+  height: 44px;
+}
+
+.wide .logo {
+  width: 28px;
+  height: 28px;
+}
+
+.wide .job {
+  font-size: 13.5px;
+}
+
+.wide .job b {
+  margin-bottom: 2px;
+  font-size: 15.5px;
+}
+
+/* ...unless the screen is short, when the smaller sizes are used after all. */
+@media (max-height: 760px) {
+  .wide .entries a {
+    gap: 12px;
+    padding: 6px 0;
+  }
+
+  .wide .mark {
+    width: 34px;
+    height: 34px;
+  }
+
+  .wide .logo {
+    width: 22px;
+    height: 22px;
+  }
+
+  .wide .job {
+    font-size: 12px;
+  }
+
+  .wide .job b {
+    font-size: 13.5px;
+  }
+}
+
+/* On a screen too short for the panel even with its contents zoomed out (see fit.ts), it scrolls. */
+.panel.scrolls {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+/* On a phone the index of views shows only the view on now, on one line, to leave the top of
+   the screen to the ball; and the text is set a little smaller. */
+body:not(.wide) #modes li:not(.current) {
+  display: none;
+}
+
+body:not(.wide) h1 {
+  font-size: 24px;
+}
+
+body:not(.wide) .lede {
+  font-size: 13px;
+}
+
+body:not(.wide) .mark {
+  width: 28px;
+  height: 28px;
+}
+
+body:not(.wide) .logo {
+  width: 19px;
+  height: 19px;
+}
+
+/* (On a phone the index shares its line with the scene word, so its rule is kept short.) */
+body:not(.wide) #modes li.current::after {
+  width: 16px;
 }

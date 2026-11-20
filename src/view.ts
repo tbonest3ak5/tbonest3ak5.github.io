@@ -129,24 +129,52 @@ export function place(view: View, qx: number, qy: number): Spot {
 }
 
 /**
- * The unfolding surface seen straight down its axis with the tear towards the camera - which is
- * how the sphere is held while it unfolds. Returns the radius of its outline and of the rim of
- * the tear, both in units of view.scale. On the closed sphere the tear is a point: radius 0.
+ * The ball reflected through the plane the drawing lies flat in. Swapped in while the drawing
+ * lies flat, it changes nothing on screen - the drawing is its own reflection - but the tear,
+ * which faced us, now faces away. So the sphere opens towards us, like a bowl, and folds closed
+ * away from us, the middle of the drawing staying in front. (The ball is then its mirror image,
+ * which no one can tell; the next unfolding simply starts from that.)
  */
-export function silhouette(unfold: number): { outline: number; tear: number } {
+export function mirrorThrough(view: View): Mat3 {
+  const [a, b, c] = view.frame.pole;
+  const reflect: Mat3 = [1 - 2 * a * a, -2 * a * b, -2 * a * c, -2 * a * b, 1 - 2 * b * b, -2 * b * c, -2 * a * c, -2 * b * c, 1 - 2 * c * c];
+  const r = view.rot;
+  return [0, 3, 6].flatMap((i) =>
+    [0, 1, 2].map((j) => r[i] * reflect[j] + r[i + 1] * reflect[3 + j] + r[i + 2] * reflect[6 + j]),
+  ) as unknown as Mat3;
+}
+
+/** Whether the tear faces the camera (1) or away from it (-1). */
+export const tearFacing = (view: View): number => {
+  const { pole } = view.frame;
+  const r = view.rot;
+  return r[6] * pole[0] + r[7] * pole[1] + r[8] * pole[2] < 0 ? -1 : 1;
+};
+
+/**
+ * The unfolding surface seen straight down its axis, as it is held while it unfolds or folds.
+ * Returns the radius of its outline and of the rim of the tear, both in units of view.scale. On
+ * the closed sphere the tear is a point: radius 0. `toward` is which way the tear faces (see
+ * tearFacing); facing away, its rim is hidden behind the surface unless it is the outline itself,
+ * and is then given as the outline.
+ */
+export function silhouette(unfold: number, toward: number): { outline: number; tear: number } {
   const k = 1 - unfold;
   if (k < 1e-4) return { outline: Math.PI, tear: Math.PI };
 
+  const away = toward < 0;
   const radius = 1 / k; // of the sphere the cap is part of
   const rimAngle = k * Math.PI; // how far round that sphere the cap reaches
-  const rimHeight = (1 - Math.cos(rimAngle)) / (2 * k); // the rim is this far towards the camera, the cap's base as far away
-  const tear = (CAMERA * Math.sin(rimAngle)) / k / (CAMERA - rimHeight);
+  const rimHeight = (1 - Math.cos(rimAngle)) / (2 * k); // the rim is this far out from the middle, the cap's base as far the other way
+  const tear = (CAMERA * Math.sin(rimAngle)) / k / (CAMERA - toward * rimHeight);
 
   // The outline is where our line of sight grazes that sphere - if the cap reaches round that
   // far. Otherwise the cap is a shallow bowl and its outline is the rim itself.
-  const distance = CAMERA - (radius - rimHeight); // from the camera to the sphere's centre
-  const grazes = distance > radius && rimAngle >= Math.PI - Math.acos(radius / distance);
-  return { outline: grazes ? (CAMERA * radius) / Math.sqrt(distance * distance - radius * radius) : tear, tear };
+  const distance = CAMERA - toward * (radius - rimHeight); // from the camera to the sphere's centre
+  const graze = Math.acos(Math.min(1, radius / distance)); // where the line of sight grazes, measured from straight towards the camera
+  const grazes = distance > radius && (away ? rimAngle >= graze : rimAngle >= Math.PI - graze);
+  const outline = grazes ? (CAMERA * radius) / Math.sqrt(distance * distance - radius * radius) : tear;
+  return { outline, tear: away && grazes ? outline : tear };
 }
 
 // --- Filling in faces on the closed sphere -------------------------------------------------------

@@ -14,7 +14,7 @@ import type { Graph } from './graph';
 import type { Faces } from './faces';
 import { type Plate, type Colour, css, inkAt, mix } from './plates';
 import { type Vec2, type Vec3, add, angle, blend, dot, normalize, slerp, lerp, smoothstep, ease } from './vec';
-import { type View, type Spot, chart, place, onSphere, silhouette, project, visiblePart, SPHERE_OUTLINE } from './view';
+import { type View, type Spot, chart, place, onSphere, silhouette, tearFacing, project, visiblePart, SPHERE_OUTLINE } from './view';
 
 export interface Scene {
   graph: Graph;
@@ -288,7 +288,7 @@ export function draw(ctx: CanvasRenderingContext2D, scene: Scene, viewportSize: 
 function drawSurface(ctx: CanvasRenderingContext2D, view: View, plate: Plate): void {
   const presence = smoothstep(0, 0.08, view.unfold) * (1 - smoothstep(0.3, 0.85, view.unfold));
   if (presence <= 0) return;
-  const { outline, tear } = silhouette(view.unfold);
+  const { outline, tear } = silhouette(view.unfold, tearFacing(view));
   ctx.lineWidth = 1;
   ctx.strokeStyle = css(plate.line, 0.28 * presence);
   for (const radius of tear < outline ? [outline, tear] : [outline]) {

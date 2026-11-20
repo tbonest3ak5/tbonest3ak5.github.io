@@ -34,6 +34,7 @@
 // to the next as the views change.
 
 import './style.css';
+import { keepInside, onScrollingPanel } from './fit';
 import { createGraph, liveEdges, mutateMany, retarget } from './graph';
 import { type Faces, describeOnce, findFaces } from './faces';
 import { dualEdge } from './dual';
@@ -44,7 +45,7 @@ import { type GlobeLayer, PHOTOS, drawGlobe } from './globe';
 import { createBackdrop } from './backdrop';
 import { drawSummits, mapViewAt } from './terrain';
 import { type View as Mode, PLATES, blendTowards, copyPlate, css } from './plates';
-import { type View, makeFrame, reach } from './view';
+import { type View, makeFrame, reach, mirrorThrough } from './view';
 import {
   type Vec2, type Vec3, type Mat3,
   add, angle, axisAngle, cross, normalize, rotation, multiply, transform, transpose, lerp, clamp01, smoothstep, ease, IDENTITY,
@@ -82,7 +83,7 @@ const SPHERE_SIZE = 0.3; // radius of the sphere, as a fraction of the shorter s
 const FLAT_SIZE = 0.42; // radius of the planar drawing, likewise
 
 
-const CHANGES = [10, 14]; // each time the graph lies flat it changes in this many places (or thereabouts), all at once...
+const CHANGES = [12, 16]; // each time the graph lies flat it changes in this many places (or thereabouts), all at once...
 const CHANGE_AT = 1.4; // ...this many seconds in
 const EDGE_GROW_SECONDS = 1.6; // slow enough to follow, with a dozen changes happening at once
 const GLOW_SECONDS = 2; // how long a changed edge takes to fade from the accent back to the line colour
@@ -118,25 +119,20 @@ const scene: Scene = {
   fade: 1,
 };
 const globe: GlobeLayer = { show: 0, rise: new Float32Array(PHOTOS.length), frame: IDENTITY, previews: [] };
-// The pointer: where it is, how present it is (0..1), and how fast it is moving (CSS pixels a
-// second, smoothed) - the backdrop's flow is stirred along by it.
-const pointer = { x: 0, y: 0, strength: 0, active: false, lastX: 0, lastY: 0, vx: 0, vy: 0 };
+// The pointer: where it is, and how present it is (0..1) - it lights the map like a lamp.
+const pointer = { x: 0, y: 0, strength: 0, active: false };
 
-// Where the text sits on the page: the panel (the backdrop stays quiet behind it), and with it
-// the index of views, the scene markers and the map's legend (the summit marks keep clear of all
-// of them). Measured at the start, whenever the window changes size, whenever any of them does,
+// Where the text sits on the page: the panel, the index of views, the scene word and the map's
+// legend (the summit marks keep clear of all of them). Measured at the start, whenever the window changes size, whenever any of them does,
 // and whenever the page switches between its wide and tall layouts (see render).
 type Box = { x: number; y: number; width: number; height: number };
-const panel = document.querySelector<HTMLElement>('.panel');
 const texts = [...document.querySelectorAll<HTMLElement>('.panel, #modes, #chapters, .legend')];
-let textArea: Box = { x: 0, y: 0, width: 0, height: 0 };
 let textBoxes: Box[] = [];
 const boxOf = (element: HTMLElement): Box => {
   const box = element.getBoundingClientRect();
   return { x: box.left, y: box.top, width: box.width, height: box.height };
 };
 const measureText = () => {
-  if (panel) textArea = boxOf(panel);
   textBoxes = texts.map(boxOf);
 };
 const watchSizes = new ResizeObserver(measureText);
@@ -222,6 +218,8 @@ function enter(next: Phase): void {
   } else if (phase === 'fold') {
     foldFrom = view.unfold;
     scene.highlight = 0;
+    // From flat, it folds closed away from us rather than back the way it opened (see mirrorThrough).
+    if (foldFrom === 1) view.rot = mirrorThrough(view);
   } else if (phase === 'toDual') {
     const { faces, curves } = dualNow();
     scene.dual = {
@@ -245,6 +243,10 @@ function enter(next: Phase): void {
     const north = transform(transpose(view.rot), SPIN_AXIS);
     const axis = cross([0, 1, 0], north);
     globe.frame = rotation(Math.hypot(...axis) > 1e-6 ? normalize(axis) : [1, 0, 0], angle([0, 1, 0], north));
+    // If the ball is a mirror image just now, the globe is mirrored back, so the world is the right way round.
+    const r = view.rot;
+    const handed = r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6]) + r[2] * (r[3] * r[7] - r[4] * r[6]);
+    if (handed < 0) globe.frame = multiply(globe.frame, [-1, 0, 0, 0, 1, 0, 0, 0, 1]);
   }
 
   // A sweep starts from the point of the sphere nearest to us.
@@ -268,6 +270,7 @@ function goTo(next: Chapter): void {
   if (next === chapter) return;
   chapter = next;
   document.body.dataset.chapter = next;
+  sceneButton?.setAttribute('aria-pressed', String(next === 'photos')); // the word is lit in full for the photographs
   if (next === 'photos') {
     // An open drawing folds up first; the sphere then becomes the globe.
     if (phase === 'unfold' || phase === 'planar') enter('fold');
@@ -299,9 +302,10 @@ function chooseEdge(): void {
   // Where the sphere should end up: first turned the shortest way to bring the place where it
   // will open straight towards the camera...
   const pole = transform(atRest, layout.frame.pole);
-  const towardsCamera = cross(pole, [0, 0, 1]);
+  const facing: Vec3 = [0, 0, 1];
+  const towardsCamera = cross(pole, facing);
   let target = multiply(
-    rotation(Math.hypot(...towardsCamera) > 1e-6 ? normalize(towardsCamera) : [1, 0, 0], angle(pole, [0, 0, 1])),
+    rotation(Math.hypot(...towardsCamera) > 1e-6 ? normalize(towardsCamera) : [1, 0, 0], angle(pole, facing)),
     atRest,
   );
   // ...then rolled about the line of sight so that, once flat, the chosen edge - one side of
@@ -443,13 +447,6 @@ function update(dt: number): void {
 
   blendTowards(scene.plate, PLATES[MODE[phase]], 1 - Math.exp(-dt / PLATE_SECONDS));
   pointer.strength += ((pointer.active ? 1 : 0) - pointer.strength) * Math.min(1, dt * 3);
-  if (dt > 0) {
-    const settle = Math.min(1, dt * 3);
-    pointer.vx += ((pointer.x - pointer.lastX) / dt - pointer.vx) * settle;
-    pointer.vy += ((pointer.y - pointer.lastY) / dt - pointer.vy) * settle;
-    pointer.lastX = pointer.x;
-    pointer.lastY = pointer.y;
-  }
   workAhead();
 }
 
@@ -463,7 +460,7 @@ function stageFor(width: number, height: number) {
   const wide = width >= 760 && width > height * 1.1;
   return wide
     ? { wide, x: width * 0.36, y: 0, w: width * 0.64, h: height }
-    : { wide, x: 0, y: height * 0.1, w: width, h: height * 0.36 };
+    : { wide, x: 0, y: height * 0.06, w: width, h: height * 0.3 };
 }
 
 // On a slow device the backdrop is drawn at a lower resolution: it is the part that grows with
@@ -547,8 +544,8 @@ function render(): void {
         ball: { x: view.cx, y: view.cy, scale: view.scale, show: 1 - smoothstep(0, 0.3, view.unfold) },
         globe: { show: globe.show, turn: multiply(view.rot, globe.frame) },
         light,
-        stir: { x: pointer.x, y: pointer.y, vx: pointer.vx * pointer.strength, vy: pointer.vy * pointer.strength },
-        text: textArea,
+        pointer: { x: pointer.x, y: pointer.y },
+        lamp: pointer.strength,
         stage: view.unfold,
         map,
       })
@@ -604,6 +601,7 @@ let restUntil = 0; // ...and is then ignored for a moment, so one flick moves on
 window.addEventListener(
   'wheel',
   (event) => {
+    if (onScrollingPanel(event)) return; // (on a short screen the text panel scrolls - see fit.ts)
     event.preventDefault();
     if (performance.now() < restUntil) return;
     scrolled += event.deltaY;
@@ -616,8 +614,13 @@ window.addEventListener(
 );
 
 let touchStart = 0;
-window.addEventListener('touchstart', (event) => (touchStart = event.touches[0].clientY), { passive: true });
+let touchOnPanel = false; // a swipe that starts on a scrolling text panel scrolls it instead
+window.addEventListener('touchstart', (event) => {
+  touchStart = event.touches[0].clientY;
+  touchOnPanel = onScrollingPanel(event);
+}, { passive: true });
 window.addEventListener('touchend', (event) => {
+  if (touchOnPanel) return;
   const moved = touchStart - event.changedTouches[0].clientY;
   if (Math.abs(moved) > 50) goTo(moved > 0 ? 'photos' : 'graph');
 });
@@ -627,9 +630,9 @@ window.addEventListener('keydown', (event) => {
   if (['ArrowUp', 'PageUp'].includes(event.key)) goTo('graph');
 });
 
-document.querySelectorAll<HTMLButtonElement>('#chapters button').forEach((button) =>
-  button.addEventListener('click', () => goTo(button.dataset.chapter as Chapter)),
-);
+// The scene word: pressing it moves to the other scene.
+const sceneButton = document.querySelector<HTMLButtonElement>('#chapters button');
+sceneButton?.addEventListener('click', () => goTo(chapter === 'graph' ? 'photos' : 'graph'));
 
 // --- In development, the state can be poked at from the browser console --------------------------
 // debug.advance(2) runs the animation forward two seconds; debug.to('planar') runs it to the next
@@ -651,6 +654,8 @@ if (import.meta.env.DEV) {
 }
 
 document.body.dataset.chapter = chapter;
+const textPanel = document.querySelector<HTMLElement>('.panel');
+if (textPanel) keepInside(textPanel);
 enter(phase);
 let lastFrame = performance.now();
 requestAnimationFrame(frame);

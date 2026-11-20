@@ -33,7 +33,6 @@ export interface Obstacles {
 
 type Side = 'left' | 'right';
 
-const ACROSS = 7000; // metres of ground across the shorter side of the page
 // The peaks the route passes over, in order. The peaks of the White Mountains fall in two
 // groups - the Presidentials and Carters in the east, the Twins, Franconia Ridge and the Bonds in
 // the west - so the route follows the ridges of each, crossing between them by the Willey Range
@@ -45,9 +44,14 @@ const ROUTE = [
   'Mt Garfield', 'Mt Lafayette', 'Mt Lincoln', 'Mt Liberty', 'Mt Flume', 'Owls Head', 'Mt Bond',
   'Bondcliff', 'Mt Hancock', 'Mt Carrigain', 'Mt Willey', 'Mt Jackson', 'Mt Monroe',
 ];
-const START = 'Galehead Mtn'; // where the tour is when the page opens: just before Franconia Ridge
-const SLOW = 170; // metres of ground a second, while a summit is in view...
-const FAST = 450; // ...and while none would be
+// On a phone the page is too small to fly so far afield, so there the tour stays close in over
+// the Presidentials around Washington, and goes more slowly: south along the ridge to Isolation,
+// back over Washington, and on north to Madison.
+const CLOSE_ROUTE = [
+  'Mt Washington', 'Mt Monroe', 'Mt Eisenhower', 'Mt Isolation', 'Mt Washington', 'Mt Jefferson',
+  'Mt Adams', 'Mt Madison',
+];
+const SMALL_PAGE = 600; // CSS pixels: a page whose shorter side is less than this (a phone) takes the close tour
 const SWAY = 0.1; // radians the view turns either way as it goes
 const LABEL_ROOM = 140; // CSS pixels a summit's name takes beside its mark
 
@@ -56,19 +60,34 @@ const LABEL_ROOM = 140; // CSS pixels a summit's name takes beside its mark
 // view will swing round rather than turn on the spot.
 const STEP = 100; // metres, roughly, from one step to the next
 const STAGE = 20; // steps in a stage of the plan (below)
-const stops: Summit[] = ROUTE.map((name) => SUMMITS.find((summit) => summit.name === name)!);
-const curve: [number, number][] = [];
-for (let leg = 0; leg < stops.length; leg++) {
-  const at = (k: number) => stops[(leg + k + stops.length) % stops.length];
-  const [a, b, c, d] = [at(-1), at(0), at(1), at(2)];
-  for (let i = 0; i < 100; i++) {
-    const u = i / 100;
-    const spline = (p0: number, p1: number, p2: number, p3: number) =>
-      0.5 * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (3 * p1 - p0 - 3 * p2 + p3) * u * u * u);
-    curve.push([spline(a.x, b.x, c.x, d.x), spline(a.y, b.y, c.y, d.y)]);
+function pathThrough(route: string[]): [number, number][] {
+  const stops: Summit[] = route.map((name) => SUMMITS.find((summit) => summit.name === name)!);
+  const curve: [number, number][] = [];
+  for (let leg = 0; leg < stops.length; leg++) {
+    const at = (k: number) => stops[(leg + k + stops.length) % stops.length];
+    const [a, b, c, d] = [at(-1), at(0), at(1), at(2)];
+    for (let i = 0; i < 100; i++) {
+      const u = i / 100;
+      const spline = (p0: number, p1: number, p2: number, p3: number) =>
+        0.5 * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (3 * p1 - p0 - 3 * p2 + p3) * u * u * u);
+      curve.push([spline(a.x, b.x, c.x, d.x), spline(a.y, b.y, c.y, d.y)]);
+    }
   }
+  return blend(evenly(curve), STAGE);
 }
-const path = blend(evenly(curve), STAGE);
+
+/** A tour: its route (in steps of equal length), where it starts, how close in it looks, and how fast it goes. */
+interface Tour {
+  path: [number, number][]; // metres east and north of the map's middle
+  start: string; // the peak the tour is at when the page opens
+  across: number; // metres of ground across the shorter side of the page
+  slow: number; // metres of ground a second, while a summit is in view...
+  fast: number; // ...and while none would be
+}
+// (The wide tour starts at Galehead, just before Franconia Ridge.)
+const WIDE: Tour = { path: pathThrough(ROUTE), start: 'Galehead Mtn', across: 7000, slow: 170, fast: 450 };
+const CLOSE: Tour = { path: pathThrough(CLOSE_ROUTE), start: 'Mt Washington', across: 5000, slow: 80, fast: 180 };
+const tourFor = (width: number, height: number) => (Math.min(width, height) < SMALL_PAGE ? CLOSE : WIDE);
 
 /** Points along a closed curve (given by many points close together) at equal distances apart: a whole number of stages of them. */
 function evenly(points: [number, number][]): [number, number][] {
@@ -91,8 +110,8 @@ function evenly(points: [number, number][]): [number, number][] {
   return even;
 }
 
-// The step of the route nearest a summit.
-const stepNear = (summit: Summit) =>
+// The step of a route nearest a summit.
+const stepNear = (path: [number, number][], summit: Summit) =>
   path.reduce((best, [x, y], step) => (Math.hypot(x - summit.x, y - summit.y) < Math.hypot(path[best][0] - summit.x, path[best][1] - summit.y) ? step : best), 0);
 
 // --- Room on the page --------------------------------------------------------------------------
@@ -140,6 +159,7 @@ function clearestSpot(width: number, height: number, avoid: Obstacles): [number,
  * when the tour reaches each step (seconds from the route's start), and how long the loop takes.
  */
 interface Plan {
+  tour: Tour;
   key: string;
   centres: [number, number][];
   reached: number[];
@@ -171,8 +191,9 @@ function blend<T extends number[]>(values: T[], reach: number): T[] {
  * How fast to go: slowly where a summit is in view, quickly where none is, the speed blended so
  * that it never changes suddenly - and measured along the path the view itself takes.
  */
-function planFor(key: string, width: number, height: number, frame: Obstacles, labels: Obstacles): Plan {
-  const metresPerPixel = ACROSS / Math.min(width, height);
+function planFor(tour: Tour, key: string, width: number, height: number, frame: Obstacles, labels: Obstacles): Plan {
+  const { path } = tour;
+  const metresPerPixel = tour.across / Math.min(width, height);
   const spots: [number, number][] = [];
   for (let i = 1; i < 16; i++) {
     for (let j = 1; j < 10; j++) {
@@ -272,7 +293,7 @@ function planFor(key: string, width: number, height: number, frame: Obstacles, l
           Math.hypot(summit.x - cx, summit.y - cy) < reach &&
           roomAt(width / 2 + (summit.x - cx) / metresPerPixel, height / 2 - (summit.y - cy) / metresPerPixel, width, height, labels) > 15,
       );
-      return [inView ? SLOW : FAST] as [number];
+      return [inView ? tour.slow : tour.fast] as [number];
     }),
     STAGE,
   ).map(([v]) => v);
@@ -281,14 +302,14 @@ function planFor(key: string, width: number, height: number, frame: Obstacles, l
     const [a, b] = [centres[step - 1], centres[step % path.length]];
     reached.push(reached[step - 1] + Math.hypot(b[0] - a[0], b[1] - a[1]) / speed[step - 1]);
   }
-  return { key, centres, reached, loop: reached[path.length] };
+  return { tour, key, centres, reached, loop: reached[path.length] };
 }
 
 /** How far round the route (in steps, with a fraction) the tour is at a time of its plan. */
 function progressAt(plan: Plan, t: number): number {
   t = ((t % plan.loop) + plan.loop) % plan.loop;
   let low = 0;
-  let high = path.length;
+  let high = plan.centres.length;
   while (high - low > 1) {
     const middle = (low + high) >> 1;
     if (plan.reached[middle] <= t) low = middle;
@@ -312,7 +333,7 @@ function along(values: [number, number][], progress: number): [number, number] {
 }
 
 // The plan in use, and how far its clock runs ahead of the page's (set so that the tour starts at
-// START, and kept so that it carries on from where it is when a new page size calls for a new plan).
+// its first peak, and kept so that it carries on from where it is when a new page size calls for a new plan).
 let plan: Plan | null = null;
 let ahead = 0;
 
@@ -332,10 +353,13 @@ export function mapViewAt(time: number, width: number, height: number, frame: Ob
   const fade = Math.exp(-Math.max(0, time - lastTime) / 1.5);
   shift = [shift[0] * fade, shift[1] * fade];
   lastTime = time;
-  if (plan?.key !== key) {
-    const next = planFor(key, width, height, frame, labels);
-    const progress = plan ? progressAt(plan, time + ahead) : stepNear(SUMMITS.find((summit) => summit.name === START)!);
-    if (plan) {
+  const tour = tourFor(width, height);
+  if (plan?.key !== key || plan.tour !== tour) {
+    const next = planFor(tour, key, width, height, frame, labels);
+    // Carry on from where the tour is - or, starting out or switching to the other tour, from its first peak.
+    const going = plan?.tour === tour;
+    const progress = going ? progressAt(plan!, time + ahead) : stepNear(tour.path, SUMMITS.find((summit) => summit.name === tour.start)!);
+    if (plan && going) {
       const [was, now] = [along(plan.centres, progress), along(next.centres, progress)];
       shift = [shift[0] + was[0] - now[0], shift[1] + was[1] - now[1]];
     }
@@ -345,7 +369,7 @@ export function mapViewAt(time: number, width: number, height: number, frame: Ob
   const [cx, cy] = along(plan.centres, progressAt(plan, time + ahead));
   let x = cx + shift[0];
   let y = cy + shift[1];
-  const metresPerPixel = ACROSS / Math.min(width, height);
+  const metresPerPixel = tour.across / Math.min(width, height);
   const angle = SWAY * Math.sin((2 * Math.PI * time) / 233);
 
   // Never go so far that the page would show past the map's edges.
