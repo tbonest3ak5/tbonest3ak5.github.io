@@ -3,3 +3,6 @@ dist
 
 # The full-size Earth photograph that public/earth/day.jpg was shrunk from: kept locally, not published
 earth-source.jpg
+
+# Claude app settings (local dev-server config), not part of the site
+.claude/
