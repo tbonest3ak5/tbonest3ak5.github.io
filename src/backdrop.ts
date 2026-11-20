@@ -8,6 +8,14 @@
 // the ground above the treeline. Until the map has loaded there is only the dark paper; then
 // the map fades in.
 //
+// Behind the photographs, the map is lit instead by a sun that rises and sets on a slow loop,
+// as the mountains are at either end of the day: rose light on the slopes facing it and cool
+// blue in the shadows, and, as the sun goes down, the shadow of the hills to the west climbing
+// the mountains until only the high summits still glow - the alpenglow - before the deep blue
+// of night. At sunrise the same happens the other way round: the summits catch the light first.
+// The light comes from wherever the sun is on its arc; there the pointer does not move it, but
+// picks out the contour lines near it in the light's colour.
+//
 // All of this stays quiet around the ball, where the drawing goes.
 //
 // Then, while the sphere is closed, the sphere itself as a softly lit ball. When the ball is a
@@ -37,6 +45,10 @@ export interface BackdropFrame {
   lamp: number; // 0..1: how much the pointer lights the map, like a lamp held over it (0 with no pointer)
   stage: number; // 0..1: how much to dim around the drawing, to give the flat drawing a quiet ground
   map: MapView; // which part of the map is in view
+  // The sunrise-and-sunset loop: how much the map is lit by it (0..1), how far through the evening
+  // it is (0 by day, about 0.5 at the alpenglow, 1 at night), and the sun's bearing (radians
+  // clockwise from north).
+  sky: { show: number; dusk: number; bearing: number };
 }
 
 /** Draws a frame of the backdrop, and says how far the map has faded in (0..1). */
@@ -91,6 +103,8 @@ uniform float terrainShow; // 0..1: the map fading in once it has loaded
 uniform vec4 map;          // the middle of the view on the map (metres east and north of the map's middle), and the
                            // screen's x axis on the map: its direction times the metres across one device pixel
 uniform vec3 mapSize;      // the map's width and height in pixels, and the metres across one of its pixels
+uniform vec4 sky;          // how much the map is lit by the sunrise-and-sunset loop, how far through the evening, and the
+                           // direction of the sun on the map (see BackdropFrame)
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
@@ -120,6 +134,21 @@ vec3 inks(float x) {
   vec3 c = mix(ink0, ink1, clamp(x, 0.0, 1.0));
   c = mix(c, ink2, clamp(x - 1.0, 0.0, 1.0));
   return mix(c, ink3, clamp(x - 2.0, 0.0, 1.0));
+}
+
+// The colour of the low sun's light through the evening (dusk 0..1): peach-rose by day, rose,
+// the magenta-pink of the alpenglow, then purple and a fading violet.
+vec3 sunColour(float dusk) {
+  vec3 c = mix(vec3(1.0, 0.66, 0.60), vec3(1.0, 0.48, 0.62), smoothstep(0.1, 0.35, dusk));
+  c = mix(c, vec3(0.94, 0.40, 0.74), smoothstep(0.35, 0.55, dusk));
+  c = mix(c, vec3(0.66, 0.42, 0.90), smoothstep(0.55, 0.75, dusk));
+  return mix(c, vec3(0.50, 0.40, 0.92), smoothstep(0.75, 0.9, dusk));
+}
+
+// The colour of the sky's light, in the shadows: violet-grey, indigo, then the deep blue of night.
+vec3 skyColour(float dusk) {
+  vec3 c = mix(vec3(0.48, 0.44, 0.66), vec3(0.38, 0.33, 0.76), smoothstep(0.2, 0.55, dusk));
+  return mix(c, vec3(0.20, 0.27, 0.74), smoothstep(0.6, 1.0, dusk));
 }
 
 // The globe's sun: from the same side as the ball's light, but further round, low to the side.
@@ -190,6 +219,11 @@ void main() {
   float contour = 0.0;
   float accentCover = 0.0;
   float accentShade = 1.0;
+  vec3 accentInk = accent;
+  vec3 tint = vec3(1.0);      // the colour of the light on the dots...
+  vec3 paperTint = vec3(1.0); // ...and on the paper between them
+  vec3 contourInk = ink3;     // the contour lines' colour, and how much stronger than usual they are
+  float contourLift = 0.0;
 
   // The map. Find where this pixel falls on it, then light the ground - from a lamp held a
   // little above the page at the pointer, or, with no pointer, from the ball's side - draw
@@ -213,6 +247,12 @@ void main() {
     vec2 fromLamp = toLamp / max(lampFar, 0.0001) * (0.8 + 0.2 * smoothstep(0.0, 0.5, lampFar));
     vec2 side = mix(light, fromLamp, lamp);
     vec2 lightOnMap = vec2(across.x * side.x - across.y * side.y, across.y * side.x + across.x * side.y);
+
+    // The loop's sun lights the map from its bearing - lower, and so more raking, as the evening
+    // goes on - and the pointer does not move it.
+    float dusk = clamp(sky.y, 0.0, 1.0);
+    vec2 sunOnMap = sky.zw * mix(0.9, 1.7, smoothstep(0.0, 0.5, dusk));
+    lightOnMap = mix(lightOnMap, sunOnMap, sky.x);
     vec3 sun = normalize(vec3(lightOnMap, 0.8));
     // How much more (or less) light a slope catches than flat ground would: the relief.
     float shade = clamp(0.5 + 1.4 * (dot(ground, sun) - sun.z), 0.0, 1.0);
@@ -230,10 +270,36 @@ void main() {
     vec2 reach = abs(m) / (0.5 * mapSize.xy * mapSize.z);
     float show = terrainShow * (1.0 - smoothstep(0.92, 1.0, max(reach.x, reach.y)));
     float pool = 0.04 * lamp * exp(-lampFar * lampFar / 0.2); // a little brighter right under the lamp
-    bright = (0.02 + 0.3 * shade * shade + 0.05 * high + pool) * show;
-    contour = mapContour * show;
-    accentCover = 0.32 * smoothstep(1350.0, 1600.0, here) * show;
+    bright = 0.02 + 0.3 * shade * shade + 0.05 * high + pool;
+    accentCover = 0.32 * smoothstep(1350.0, 1600.0, here);
     accentShade = 0.55 + 0.45 * shade;
+
+    // Lit by the loop's sun. It reaches only the ground above the shadow line, which climbs from
+    // below the valleys to above Washington as the sun sets; there it lights the slopes facing it
+    // in its own warm colour. Everywhere else is lit by the sky alone: softly, from high up, and
+    // blue. The accent ink becomes the glow on the high sunlit ground.
+    if (sky.x > 0.0) {
+      float line = mix(-300.0, 2050.0, smoothstep(0.22, 0.78, dusk));
+      float sunlit = smoothstep(line - 70.0, line + 70.0, here) * (1.0 - smoothstep(0.78, 0.95, dusk));
+      float lit = smoothstep(0.5, 0.95, shade);
+      vec3 skyLight = normalize(vec3(lightOnMap * 0.6, 1.0));
+      float skyShade = clamp(0.5 + 1.4 * (dot(ground, skyLight) - skyLight.z), 0.0, 1.0);
+      float warm = 0.03 + 0.34 * shade * shade + 0.06 * high;
+      float cool = 0.03 + 0.27 * skyShade * skyShade + 0.05 * high;
+      vec3 sunTint = mix(vec3(1.0), sunColour(dusk) * 1.3, 0.35 + 0.65 * lit);
+      bright = mix(bright, mix(cool, warm, sunlit) + pool, sky.x);
+      tint = mix(vec3(1.0), mix(skyColour(dusk) * 1.7, sunTint, sunlit), sky.x);
+      paperTint = mix(vec3(1.0), skyColour(dusk) * 1.3, 0.6 * sky.x);
+      accentCover = mix(accentCover, 0.24 * sunlit * smoothstep(1100.0, 1600.0, here) * lit, sky.x);
+      accentInk = mix(accent, sunColour(dusk), sky.x);
+      accentShade = mix(accentShade, 0.6 + 0.4 * shade, sky.x);
+      // Near the pointer, the contour lines come up in the light's colour.
+      contourLift = sky.x * lamp * exp(-lampFar * lampFar / 0.12);
+      contourInk = mix(ink3, min(sunColour(dusk) * 1.2, vec3(1.0)), contourLift);
+    }
+    bright *= show;
+    contour = mapContour * show;
+    accentCover *= show;
   }
 
   // Darker towards the corners, and quieter around the ball, where the drawing goes.
@@ -268,7 +334,10 @@ void main() {
   float radius = 0.56 * sqrt(tone) * (1.0 + 0.1 * (hash(floor(g2)) - 0.5));
   float blur = 0.8 / pitch;
   float inDot = 1.0 - smoothstep(radius - blur, radius + blur, length(cell2));
-  vec3 colour = mix(inks(tone - 0.08), inks(tone + 0.1), inDot);
+  // (The light's colour is the map's: the ball keeps its own inks.)
+  tint = mix(tint, vec3(1.0), onBall);
+  paperTint = mix(paperTint, vec3(1.0), onBall);
+  vec3 colour = mix(inks(tone - 0.08) * paperTint, min(inks(tone + 0.1) * tint, vec3(1.0)), inDot);
 
   // The globe is the one thing not printed through the screen: a sharp, lit photograph of the
   // Earth, set in front of the printed map. (Screened like everything else, it ran into the dots
@@ -287,7 +356,7 @@ void main() {
 
   // Off the ball: the contour lines, faint, and the accent ink's own screen.
   float open = (1.0 - onBall) * (1.0 - 0.85 * calm);
-  colour = mix(colour, ink3, 0.17 * contour * open);
+  colour = mix(colour, contourInk * mix(vec3(1.0), tint, 0.5 * (1.0 - contourLift)), (0.17 + 0.4 * contourLift) * contour * open);
   vec2 ga = mat2(0.9659, 0.2588, -0.2588, 0.9659) * pixel / (pitch * 1.15);
   // (The accent clears right out of the quiet places: a few faint dots left there would only
   // read as specks.)
@@ -295,7 +364,7 @@ void main() {
   float accentRadius = 0.56 * sqrt(accentCover * accentOpen);
   float inAccent = (1.0 - smoothstep(accentRadius - blur, accentRadius + blur, length(fract(ga) - 0.5)))
     * smoothstep(0.0, blur, accentRadius); // (a dot of no size leaves no speck at its centre)
-  colour = mix(colour, accent * accentShade, 0.85 * inAccent);
+  colour = mix(colour, accentInk * accentShade, 0.85 * inAccent);
 
   // Grain, on the paper only. (On the globe's dark, even sea it showed as a faint grid of specks.)
   colour += (hash(pixel + fract(t) * 97.0) - 0.5) * 0.02 * (1.0 - photoShow);
@@ -348,6 +417,7 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
     terrainShow: uniform('terrainShow'),
     map: uniform('map'),
     earthShow: uniform('earthShow'),
+    sky: uniform('sky'),
   };
   gl.uniform1i(uniform('earthPhoto'), 0);
   gl.uniform1i(uniform('terrain'), 1);
@@ -397,7 +467,7 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
   const nightShown = load(2, EARTH_NIGHT_WATER, earthMap);
   const earthShown = () => Math.min(dayShown(), nightShown()); // (the globe waits for both)
 
-  return ({ width, height, pixelRatio, time, plate, ball, globe, light, pointer, lamp, stage, map }) => {
+  return ({ width, height, pixelRatio, time, plate, ball, globe, light, pointer, lamp, stage, map, sky }) => {
     now = time;
     const mapShow = mapShown();
     gl.uniform1f(at.terrainShow, mapShow);
@@ -428,6 +498,7 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
     gl.uniform2f(at.pointer, pointer.x * pixelRatio, h - pointer.y * pixelRatio);
     gl.uniform1f(at.lamp, lamp);
     gl.uniform1f(at.stage, stage);
+    gl.uniform4f(at.sky, sky.show, sky.dusk, Math.sin(sky.bearing), Math.cos(sky.bearing));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     return mapShow;
   };

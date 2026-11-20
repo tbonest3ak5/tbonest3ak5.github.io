@@ -119,6 +119,51 @@ const scene: Scene = {
   fade: 1,
 };
 const globe: GlobeLayer = { show: 0, rise: new Float32Array(PHOTOS.length), frame: IDENTITY, previews: [] };
+// Behind the photographs, the map is lit by a sun that rises and sets on a loop (see
+// backdrop.ts). The loop is a day with most of its time at either end of it, where the colour
+// is: a short night, a long dawn, a short day, and a long sunset. These are the moments it
+// passes through - how far through the evening it is then (0 by day, 1 at night) and where the
+// sun is (degrees clockwise from north) - and it glides smoothly through them. The sun keeps
+// going round: rising in the east-north-east, swinging through the south during the day, and
+// setting in the west-north-west, as it does in the White Mountains in summer.
+const SKY_DAY = [
+  { at: 0, dusk: 1, bearing: 25 }, // night (the sun round in the north, out of sight)
+  { at: 3, dusk: 0.92, bearing: 45 }, // first light
+  { at: 28, dusk: 0.18, bearing: 120 }, // the sun up, and the light down to the valleys
+  { at: 34, dusk: 0.18, bearing: 240 }, // the end of the day: the sun low in the west
+  { at: 62, dusk: 0.92, bearing: 315 }, // set, and only the deep blue left
+];
+const SKY_LOOP = 66; // seconds for the loop's whole day
+// How much that light shows, and the loop's clock: it runs only while the light shows, so each
+// visit carries on from the last - the first starting late in the day, just before sunset.
+const sky = { show: 0, clock: 31 };
+
+/** The loop's sky at a time of its day: smooth curves through SKY_DAY, round and round. */
+function skyAt(clock: number): { dusk: number; bearing: number } {
+  const count = SKY_DAY.length;
+  // A moment of the loop, before or after this lap (the sun gains a full turn each lap).
+  const key = (i: number) => {
+    const lap = Math.floor(i / count);
+    const k = SKY_DAY[((i % count) + count) % count];
+    return { at: k.at + lap * SKY_LOOP, dusk: k.dusk, bearing: k.bearing + lap * 360 };
+  };
+  const t = ((clock % SKY_LOOP) + SKY_LOOP) % SKY_LOOP;
+  let i = count - 1;
+  while (key(i).at > t) i--;
+  const [a, b] = [key(i), key(i + 1)];
+  const span = b.at - a.at;
+  const u = (t - a.at) / span;
+  // Each value follows a cubic between its neighbours, its slope at each moment set by the moments
+  // either side, so that it never jolts to a new speed.
+  const glide = (value: (k: { dusk: number; bearing: number }) => number) => {
+    const [before, after] = [key(i - 1), key(i + 2)];
+    const slopeA = ((value(b) - value(before)) / (b.at - before.at)) * span;
+    const slopeB = ((value(after) - value(a)) / (after.at - a.at)) * span;
+    const [u2, u3] = [u * u, u * u * u];
+    return (2 * u3 - 3 * u2 + 1) * value(a) + (u3 - 2 * u2 + u) * slopeA + (-2 * u3 + 3 * u2) * value(b) + (u3 - u2) * slopeB;
+  };
+  return { dusk: clamp01(glide((k) => k.dusk)), bearing: glide((k) => k.bearing) };
+}
 // The pointer: where it is, and how present it is (0..1) - it lights the map like a lamp.
 const pointer = { x: 0, y: 0, strength: 0, active: false };
 
@@ -396,6 +441,8 @@ function update(dt: number): void {
   scene.fade = clamp01(scene.fade + (onGlobe ? -dt / 0.9 : globe.show < 0.3 ? dt / 1.2 : 0));
   globe.show = clamp01(globe.show + (onGlobe ? (scene.fade < 0.4 ? dt / 1.4 : 0) : -dt / 0.8));
   globe.rise.forEach((_, i) => (globe.rise[i] = smoothstep(0.45 + 0.04 * i, 0.75 + 0.04 * i, globe.show)));
+  sky.show = clamp01(sky.show + (onGlobe ? dt / 2.5 : -dt / 1.5));
+  if (sky.show > 0) sky.clock = (sky.clock + dt) % SKY_LOOP;
 
   const { dual, colours } = scene;
   if (dual && (phase === 'toDual' || phase === 'fromDual')) {
@@ -533,6 +580,7 @@ function render(): void {
   const planning = { circle: { x: view.cx, y: view.cy, radius: SPHERE_SIZE * size * 1.25 }, boxes: textBoxes };
   const avoid = { circle: { x: view.cx, y: view.cy, radius: drawing * 1.25 }, boxes: textBoxes };
   const map = mapViewAt(time, width, height, frame, planning);
+  const evening = skyAt(sky.clock);
   lastMap = { map, frame, planning, avoid };
   mapShow = backdrop
     ? backdrop({
@@ -548,6 +596,7 @@ function render(): void {
         lamp: pointer.strength,
         stage: view.unfold,
         map,
+        sky: { show: smoothstep(0, 1, sky.show), dusk: evening.dusk, bearing: (evening.bearing * Math.PI) / 180 },
       })
     : 0;
   showPlate();
@@ -649,7 +698,7 @@ if (import.meta.env.DEV) {
   };
   const selfTest = (graphs?: number, rounds?: number) => import('./selftest').then((test) => test.selfTest(graphs, rounds));
   Object.assign(window, {
-    debug: { scene, globe, advance, to, goTo, selfTest, layout: () => layout, phase: () => phase, clock: () => clock, mapShow: () => mapShow, map: () => lastMap },
+    debug: { scene, globe, sky, skyAt, advance, to, goTo, selfTest, layout: () => layout, phase: () => phase, clock: () => clock, mapShow: () => mapShow, map: () => lastMap },
   });
 }
 
