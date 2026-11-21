@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Alpenglow studies</title>
+    <!-- A throwaway page of mockups for an alpenglow look for the map behind the site: the real
+         White Mountains heights, printed through the site's own halftone, five ways. Not part of
+         the site (the build only takes index.html). -->
+    <style>
+      :root {
+        --mono: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+        --paper: #0a0b0f;
+        --ink: #e4e7ee;
+        --dim: #7d8496;
+        --rule: #23262f;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; background: var(--paper); color: var(--ink); font: 400 13px/1.5 var(--mono); }
+      main { max-width: 1400px; margin: 0 auto; padding: 28px 24px 48px; }
+      h1 { font-weight: 400; font-size: 22px; margin: 0 0 4px; letter-spacing: 0.02em; }
+      .lede { color: var(--dim); margin: 0 0 20px; max-width: 72ch; }
+      .controls {
+        position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+        padding: 12px 0; margin-bottom: 16px; background: var(--paper); border-bottom: 1px solid var(--rule);
+      }
+      .controls label { color: var(--dim); text-transform: uppercase; font-size: 10.5px; letter-spacing: 0.08em; }
+      .controls input[type='range'] { width: min(360px, 60vw); accent-color: #ff7a8a; }
+      .stage { min-width: 11ch; text-transform: uppercase; font-size: 11px; letter-spacing: 0.08em; }
+      button, select {
+        font: inherit; font-size: 11px; color: var(--ink); background: #15171e; border: 1px solid var(--rule);
+        padding: 5px 10px; text-transform: uppercase; letter-spacing: 0.08em; cursor: pointer;
+      }
+      .hint { color: var(--dim); font-size: 11px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 560px), 1fr)); gap: 22px; }
+      figure { margin: 0; }
+      .frame { position: relative; aspect-ratio: 16 / 10; border: 1px solid var(--rule); overflow: hidden; background: var(--paper); }
+      .frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+      figcaption { margin-top: 8px; }
+      figcaption b { font-weight: 500; text-transform: uppercase; letter-spacing: 0.08em; font-size: 11px; }
+      figcaption span { display: block; color: var(--dim); font-size: 11.5px; margin-top: 2px; }
+      .plates { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--rule); height: 100%; }
+      .plate { background: var(--paper); padding: 14px 14px 10px; display: flex; flex-direction: column; gap: 8px; }
+      .plate .name { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); }
+      .plate .name b { color: var(--ink); font-weight: 500; }
+      .inks { display: flex; height: 10px; }
+      .inks i { flex: 1; }
+      .plate svg { flex: 1; width: 100%; min-height: 0; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Alpenglow studies</h1>
+      <p class="lede">
+        The real height map, printed through the site's halftone screen. Drag the slider, or press
+        play, to go from golden hour through sunset and alpenglow to blue hour. Move the pointer
+        over any panel to hold the lamp there (it moves in all five at once).
+      </p>
+      <div class="controls">
+        <label for="time">Evening</label>
+        <input id="time" type="range" min="0" max="1" step="0.001" value="0.5" />
+        <span class="stage" id="stage"></span>
+        <button id="play">Play</button>
+        <select id="place">
+          <option value="presidentials">Presidentials</option>
+          <option value="franconia">Franconia Ridge</option>
+        </select>
+        <span class="hint">(zoomed out about twice as far as the site, to fit more peaks in each panel)</span>
+      </div>
+      <div class="grid" id="grid"></div>
+    </main>
+
+    <script type="module">
+      import { TERRAIN, SUMMITS } from '/src/terrain-data.ts';
+
+      const VARIANTS = [
+        ['A · Today', 'The map as it is now: neutral greys, blue above the treeline.'],
+        ['B · Warm light, cool shadow', 'Lit slopes take the colour of the evening sun; slopes facing away sink into indigo.'],
+        ['C · Sunset climbs the peaks', 'The shadow line rises up the mountains as the sun sets, until only the summits glow - then blue hour.'],
+        ['D · Riso spot inks', 'C printed in two spot inks, fluorescent pink and blue, overprinting to violet.'],
+        ['E · C with the Earth’s shadow', 'C, with a faint blue band rising from the bottom of the page and the pink Belt of Venus above it.'],
+      ];
+
+      // The evening, by name, along the slider.
+      const STAGES = [[0, 'Golden hour'], [0.28, 'Sunset'], [0.45, 'Alpenglow'], [0.7, 'Blue hour'], [0.9, 'Dusk']];
+
+      const VERTEX = `attribute vec2 corner; void main() { gl_Position = vec4(corner, 0.0, 1.0); }`;
+      const FRAGMENT = `
+#extension GL_OES_standard_derivatives : enable
+precision highp float;
+uniform vec2 size;          // device pixels
+uniform float pitch;        // device pixels between dots
+uniform float variant;      // 0..4: A..E
+uniform float evening;      // 0..1: golden hour .. dusk
+uniform vec3 pointer;       // device pixels from the bottom left, and 0..1 how present
+uniform vec4 map;           // the middle of the view (metres), and metres per device pixel
+uniform vec3 mapSize;       // the map's width and height in pixels, and metres per pixel
+uniform sampler2D terrain;
+
+const vec3 ink0 = vec3(10.0, 11.0, 15.0) / 255.0;
+const vec3 ink1 = vec3(30.0, 33.0, 42.0) / 255.0;
+const vec3 ink2 = vec3(78.0, 84.0, 100.0) / 255.0;
+const vec3 ink3 = vec3(200.0, 205.0, 216.0) / 255.0;
+const vec3 blueAccent = vec3(96.0, 142.0, 255.0) / 255.0;
+
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float heightOf(vec2 texel) { vec4 c = texture2D(terrain, (texel + 0.5) / mapSize.xy); return c.r * 65280.0 + c.g * 255.0; }
+float heightAt(vec2 m) {
+  vec2 at = vec2(m.x, -m.y) / mapSize.z + 0.5 * mapSize.xy - 0.5;
+  vec2 base = floor(at); vec2 f = at - base;
+  return mix(mix(heightOf(base), heightOf(base + vec2(1.0, 0.0)), f.x), mix(heightOf(base + vec2(0.0, 1.0)), heightOf(base + vec2(1.0, 1.0)), f.x), f.y);
+}
+vec3 inks(float x) {
+  x = clamp(x, 0.0, 1.0) * 3.0;
+  vec3 c = mix(ink0, ink1, clamp(x, 0.0, 1.0));
+  c = mix(c, ink2, clamp(x - 1.0, 0.0, 1.0));
+  return mix(c, ink3, clamp(x - 2.0, 0.0, 1.0));
+}
+// The colour of the sun's light through the evening: gold, orange, rose, then a fading mauve.
+vec3 sunColour(float t) {
+  vec3 c = mix(vec3(1.0, 0.80, 0.48), vec3(1.0, 0.56, 0.32), smoothstep(0.0, 0.3, t));
+  c = mix(c, vec3(1.0, 0.42, 0.60), smoothstep(0.3, 0.52, t));
+  return mix(c, vec3(0.66, 0.46, 0.90), smoothstep(0.6, 0.85, t));
+}
+// The cool light of the sky, in the shadows: blue-grey, indigo, then deep blue.
+vec3 skyColour(float t) {
+  vec3 c = mix(vec3(0.46, 0.48, 0.64), vec3(0.34, 0.36, 0.78), smoothstep(0.2, 0.55, t));
+  return mix(c, vec3(0.20, 0.27, 0.74), smoothstep(0.6, 1.0, t));
+}
+// A halftone dot: 1 inside a dot of the given coverage (0..1) on a screen at the given angle.
+float dotIn(vec2 pixel, float angle, float scale, float cover) {
+  float c = cos(angle), s = sin(angle);
+  vec2 g = mat2(c, s, -s, c) * pixel / (pitch * scale);
+  float radius = 0.56 * sqrt(clamp(cover, 0.0, 1.0)) * (1.0 + 0.1 * (hash(floor(g)) - 0.5));
+  float blur = 0.8 / pitch;
+  return 1.0 - smoothstep(radius - blur, radius + blur, length(fract(g) - 0.5));
+}
+
+void main() {
+  vec2 pixel = gl_FragCoord.xy;
+  float unit = min(size.x, size.y) * 0.5;
+  float t = evening;
+  int v = int(variant + 0.5);
+
+  vec2 m = map.xy + (pixel - 0.5 * size) * map.z;
+  float spacing = mapSize.z;
+  float here = heightAt(m);
+  vec3 ground = normalize(vec3(2.0 * (here - heightAt(m + vec2(spacing, 0.0))) / spacing, 2.0 * (here - heightAt(m + vec2(0.0, spacing))) / spacing, 1.0));
+  float high = clamp((here - 300.0) / 1600.0, 0.0, 1.0);
+
+  // Where the light comes from. A: as on the site. B-E: the setting sun in the west, lower
+  // (and so more raking) as the evening goes on. In all, a lamp at the pointer when it is there.
+  vec2 side = v == 0 ? vec2(-0.55, 0.6) : normalize(vec2(-1.0, -0.3)) * mix(0.9, 1.7, smoothstep(0.0, 0.5, t));
+  vec2 toLamp = (pointer.xy - pixel) / unit;
+  float lampFar = length(toLamp);
+  vec2 fromLamp = toLamp / max(lampFar, 0.0001) * (0.8 + 0.2 * smoothstep(0.0, 0.5, lampFar));
+  side = mix(side, fromLamp, pointer.z);
+  vec3 sun = normalize(vec3(side, 0.8));
+  float shade = clamp(0.5 + 1.4 * (dot(ground, sun) - sun.z), 0.0, 1.0);
+  // The sky's light: from high up, so it shows the relief only softly.
+  vec3 sky = normalize(vec3(side * 0.6, 1.0));
+  float skyShade = clamp(0.5 + 1.4 * (dot(ground, sky) - sky.z), 0.0, 1.0);
+
+  float level = here / 100.0;
+  float index = 1.0 - step(0.5, mod(floor(level + 0.5), 5.0));
+  float contour = (1.0 - smoothstep(0.0, fwidth(level) * (1.1 + 0.7 * index), abs(fract(level + 0.5) - 0.5))) * (0.65 + 0.6 * index);
+
+  // How much of the ground the sun still reaches: all of it at golden hour; then the shadow of
+  // the hills to the west climbs the mountains, until even Washington is in shade.
+  float line = mix(-300.0, 2050.0, smoothstep(0.22, 0.78, t));
+  float sunlit = smoothstep(line - 70.0, line + 70.0, here) * (1.0 - smoothstep(0.78, 0.95, t));
+  if (v == 1) sunlit = 1.0 - smoothstep(0.8, 1.0, t);
+
+  vec3 colour;
+  if (v == 0) {
+    float bright = 0.02 + 0.3 * shade * shade + 0.05 * high;
+    float inDot = dotIn(pixel, 0.7854, 1.0, bright);
+    colour = mix(inks(bright - 0.08), inks(bright + 0.1), inDot);
+    colour = mix(colour, ink3, 0.17 * contour);
+    float accentCover = 0.32 * smoothstep(1350.0, 1600.0, here);
+    colour = mix(colour, blueAccent * (0.55 + 0.45 * shade), 0.85 * dotIn(pixel, 0.2618, 1.15, accentCover));
+  } else if (v == 3) {
+    // Riso: dark paper; a pink screen for the warm light, a blue one for the shadow, overprinting.
+    vec3 paper = vec3(0.050, 0.046, 0.082);
+    vec3 pink = vec3(1.0, 0.30, 0.60);
+    vec3 blue = vec3(0.05, 0.50, 0.85);
+    float warm = sunlit * (0.02 + 0.34 * smoothstep(0.45, 0.95, shade)) * (0.6 + 0.4 * high);
+    float cool = (1.0 - 0.7 * sunlit) * (0.10 + 0.30 * smoothstep(0.65, 0.1, mix(shade, skyShade, 1.0 - sunlit))) + 0.06 * (1.0 - high);
+    colour = paper + 0.72 * pink * dotIn(pixel, 0.2618, 1.0, warm) + 0.55 * blue * dotIn(pixel, 1.309, 1.0, cool);
+    colour = mix(colour, vec3(1.0, 0.75, 0.85), 0.12 * contour);
+  } else {
+    // B, C, E: the site's inks, tinted - warm where the sun reaches, cool in shadow.
+    float lit = smoothstep(0.5, 0.95, shade);
+    float shadowed = smoothstep(0.5, 0.05, shade);
+    float warmBright = 0.03 + 0.34 * shade * shade + 0.06 * high;
+    float coolBright = v == 1 ? 0.02 + 0.3 * shade * shade + 0.04 * high : 0.03 + 0.27 * skyShade * skyShade + 0.05 * high;
+    float bright = mix(coolBright, warmBright, sunlit);
+    vec3 sunTint = sunColour(t) * 1.3;
+    vec3 skyTint = skyColour(t) * 1.7;
+    vec3 tint = v == 1 ? mix(mix(vec3(1.0), skyTint, shadowed), sunTint, lit) : mix(skyTint, mix(vec3(1.0), sunTint, 0.35 + 0.65 * lit), sunlit);
+    float inDot = dotIn(pixel, 0.7854, 1.0, bright);
+    vec3 paper = inks(bright - 0.08) * mix(vec3(1.0), skyColour(t) * 1.3, 0.6);
+    colour = mix(paper, min(inks(bright + 0.1) * tint, vec3(1.0)), inDot);
+    colour = mix(colour, ink3 * mix(vec3(1.0), tint, 0.5), 0.17 * contour);
+    // The accent screen: the glow on the high ground that the sun still reaches.
+    float glow = v == 1 ? 0.14 * smoothstep(1350.0, 1600.0, here) * sunlit * lit : 0.24 * sunlit * smoothstep(1100.0, 1600.0, here) * lit;
+    colour = mix(colour, sunColour(t) * (0.6 + 0.4 * shade), 0.85 * dotIn(pixel, 0.2618, 1.15, glow));
+    if (v == 4) {
+      // The Earth's shadow rising from the bottom of the page, the Belt of Venus above it.
+      float y = pixel.y / size.y;
+      float top = mix(-0.25, 0.6, smoothstep(0.35, 0.95, t));
+      float during = smoothstep(0.3, 0.5, t) * (1.0 - smoothstep(0.88, 1.0, t));
+      float belt = exp(-pow((y - top - 0.2) / 0.25, 2.0)) * during;
+      float below = (1.0 - smoothstep(top - 0.25, top + 0.15, y)) * during;
+      colour += belt * vec3(0.045, 0.012, 0.03) + below * vec3(0.0, 0.01, 0.04);
+    }
+  }
+  colour += (hash(pixel) - 0.5) * 0.02;
+  gl_FragColor = vec4(colour, 1.0);
+}`;
+
+      const PLACES = {
+        presidentials: ['Mt Washington', 'Mt Jefferson', 'Mt Adams', 'Mt Monroe'],
+        franconia: ['Mt Lafayette', 'Mt Lincoln', 'Mt Liberty'],
+      };
+      const METRES_PER_PIXEL = 17; // per CSS pixel (the site uses about 9 on a laptop: this is zoomed out, to fit more in)
+      const DOT_PITCH = 5;
+
+      const state = { evening: 0.5, playing: false, place: 'presidentials', pointer: { x: 0.5, y: 0.5, on: 0, target: 0 } };
+      const panels = [];
+      const grid = document.getElementById('grid');
+      const image = new Image();
+      await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = reject;
+        image.src = '/' + TERRAIN.url;
+      });
+
+      for (const [index, [title, note]] of VARIANTS.entries()) {
+        const figure = document.createElement('figure');
+        figure.innerHTML = `<div class="frame"><canvas></canvas><canvas></canvas></div><figcaption><b>${title}</b><span>${note}</span></figcaption>`;
+        grid.append(figure);
+        const [glCanvas, labelCanvas] = figure.querySelectorAll('canvas');
+        const gl = glCanvas.getContext('webgl', { antialias: false });
+        gl.getExtension('OES_standard_derivatives');
+        const shader = (type, source) => {
+          const s = gl.createShader(type);
+          gl.shaderSource(s, source);
+          gl.compileShader(s);
+          if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+          return s;
+        };
+        const program = gl.createProgram();
+        gl.attachShader(program, shader(gl.VERTEX_SHADER, VERTEX));
+        gl.attachShader(program, shader(gl.FRAGMENT_SHADER, FRAGMENT));
+        gl.linkProgram(program);
+        gl.useProgram(program);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, image);
+        for (const [k, value] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]])
+          gl.texParameteri(gl.TEXTURE_2D, k, value);
+        const at = (name) => gl.getUniformLocation(program, name);
+        gl.uniform1f(at('variant'), index);
+        gl.uniform3f(at('mapSize'), TERRAIN.width, TERRAIN.height, TERRAIN.texel);
+        panels.push({ gl, at, glCanvas, labelCanvas, frame: figure.firstElementChild });
+      }
+
+      // The sixth panel: sunset plates for the four views of the graph.
+      const PLATE_IDEAS = [
+        ['Planar', 'golden hour', [[13, 11, 9], [36, 31, 26], [92, 80, 66], [216, 204, 188]], [255, 176, 84]],
+        ['Sphere', 'sunset', [[14, 10, 10], [38, 29, 28], [96, 76, 72], [218, 202, 198]], [255, 112, 84]],
+        ['Dual', 'alpenglow', [[14, 10, 13], [37, 28, 35], [94, 74, 90], [216, 200, 212]], [255, 96, 152]],
+        ['Colouring', 'blue hour', [[9, 10, 16], [27, 29, 46], [72, 76, 112], [198, 200, 224]], [140, 124, 255]],
+      ];
+      const rgb = (c) => `rgb(${c.join(',')})`;
+      const plates = document.createElement('figure');
+      plates.innerHTML = `<div class="frame"><div class="plates">${PLATE_IDEAS.map(([view, time, inks, accent], i) => `
+        <div class="plate">
+          <div class="name"><b>${view}</b> · ${time}</div>
+          <div class="inks">${inks.map((c) => `<i style="background:${rgb(c)}"></i>`).join('')}<i style="background:${rgb(accent)}"></i></div>
+          <svg viewBox="0 0 120 60" preserveAspectRatio="xMidYMid meet">${i === 3
+            ? `<path d="M10 50 L40 10 L60 35 Z" fill="rgb(255,176,84)" opacity="0.85"/><path d="M40 10 L80 8 L60 35 Z" fill="rgb(255,112,84)" opacity="0.85"/><path d="M60 35 L80 8 L110 48 Z" fill="rgb(255,96,152)" opacity="0.85"/><path d="M10 50 L60 35 L110 48 Z" fill="rgb(140,124,255)" opacity="0.85"/><path d="M10 50 L40 10 L80 8 L110 48 Z M40 10 L60 35 L80 8 M10 50 L60 35 L110 48" fill="none" stroke="${rgb(inks[3])}" stroke-width="1"/>`
+            : `<path d="M10 50 L40 10 L80 8 L110 48 Z M40 10 L60 35 L80 8 M10 50 L60 35 L110 48" fill="none" stroke="${rgb(inks[3])}" stroke-width="1" opacity="0.8"/><path d="M60 35 L110 48" stroke="${rgb(accent)}" stroke-width="2"/><g fill="${rgb(inks[3])}">${[[10,50],[40,10],[80,8],[110,48],[60,35]].map(([x,y]) => `<circle cx="${x}" cy="${y}" r="2"/>`).join('')}</g>`}
+          </svg>
+        </div>`).join('')}</div></div>
+        <figcaption><b>F · Sunset plates for the four views</b><span>Each view's accent becomes a moment of the evening; the four colouring takes all four.</span></figcaption>`;
+      grid.append(plates);
+
+      const MARK_FONT = '500 10.5px ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace';
+      function centreOf(place) {
+        const peaks = PLACES[place].map((name) => SUMMITS.find((s) => s.name === name)).filter(Boolean);
+        return [peaks.reduce((a, s) => a + s.x, 0) / peaks.length, peaks.reduce((a, s) => a + s.y, 0) / peaks.length];
+      }
+
+      function render() {
+        const [cx, cy] = centreOf(state.place);
+        for (const panel of panels) {
+          const { gl, at, glCanvas, labelCanvas, frame } = panel;
+          const ratio = Math.min(2, devicePixelRatio || 1);
+          const width = frame.clientWidth;
+          const height = frame.clientHeight;
+          const [w, h] = [Math.round(width * ratio), Math.round(height * ratio)];
+          if (glCanvas.width !== w || glCanvas.height !== h) {
+            glCanvas.width = labelCanvas.width = w;
+            glCanvas.height = labelCanvas.height = h;
+          }
+          gl.viewport(0, 0, w, h);
+          gl.uniform2f(at('size'), w, h);
+          gl.uniform1f(at('pitch'), Math.max(4, DOT_PITCH * ratio));
+          gl.uniform1f(at('evening'), state.evening);
+          gl.uniform3f(at('pointer'), state.pointer.x * w, (1 - state.pointer.y) * h, state.pointer.on);
+          gl.uniform4f(at('map'), cx, cy, METRES_PER_PIXEL / ratio, 0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+          // The summit marks, as the site draws them.
+          const ctx = labelCanvas.getContext('2d');
+          ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+          ctx.clearRect(0, 0, width, height);
+          ctx.font = MARK_FONT;
+          ctx.strokeStyle = ctx.fillStyle = 'rgba(228, 231, 238, 0.45)';
+          ctx.lineWidth = 1;
+          for (const summit of SUMMITS) {
+            const x = width / 2 + (summit.x - cx) / METRES_PER_PIXEL;
+            const y = height / 2 - (summit.y - cy) / METRES_PER_PIXEL;
+            if (x < 12 || x > width - 150 || y < 16 || y > height - 16) continue;
+            ctx.beginPath();
+            ctx.moveTo(x - 3, y); ctx.lineTo(x + 3, y); ctx.moveTo(x, y - 3); ctx.lineTo(x, y + 3);
+            ctx.stroke();
+            ctx.fillText(summit.name.toUpperCase(), x + 7, y - 2);
+            ctx.fillText(`${summit.feet.toLocaleString('en-US')} FT`, x + 7, y + 10);
+          }
+        }
+      }
+
+      const slider = document.getElementById('time');
+      const stageLabel = document.getElementById('stage');
+      const showStage = () => (stageLabel.textContent = STAGES.filter(([from]) => state.evening >= from).pop()[1]);
+      slider.addEventListener('input', () => { state.evening = +slider.value; showStage(); render(); });
+      document.getElementById('place').addEventListener('change', (e) => { state.place = e.target.value; render(); });
+      const play = document.getElementById('play');
+      play.addEventListener('click', () => { state.playing = !state.playing; play.textContent = state.playing ? 'Pause' : 'Play'; });
+      grid.addEventListener('pointermove', (e) => {
+        const frame = e.target.closest?.('.frame');
+        if (!frame || !frame.querySelector('canvas')) return (state.pointer.target = 0);
+        const box = frame.getBoundingClientRect();
+        state.pointer.x = (e.clientX - box.left) / box.width;
+        state.pointer.y = (e.clientY - box.top) / box.height;
+        state.pointer.target = 1;
+      });
+      grid.addEventListener('pointerleave', () => (state.pointer.target = 0));
+      window.addEventListener('resize', render);
+
+      // Let a URL like ?evening=0.6&place=franconia&lamp=0.8,0.7 set things up (for screenshots).
+      const query = new URLSearchParams(location.search);
+      if (query.has('evening')) state.evening = slider.value = +query.get('evening');
+      if (query.has('place')) state.place = document.getElementById('place').value = query.get('place');
+      if (query.has('lamp')) {
+        const [x, y] = query.get('lamp').split(',').map(Number);
+        Object.assign(state.pointer, { x, y, on: 1, target: 1 });
+      }
+      window.studies = { state, render };
+      showStage();
+
+      let last = performance.now();
+      function frame(now) {
+        const dt = Math.min(0.1, (now - last) / 1000);
+        last = now;
+        let changed = false;
+        if (state.playing) {
+          state.evening = (state.evening + dt / 40) % 1;
+          slider.value = state.evening;
+          showStage();
+          changed = true;
+        }
+        const on = state.pointer.on + (state.pointer.target - state.pointer.on) * Math.min(1, dt * 4);
+        if (Math.abs(on - state.pointer.on) > 0.001 || state.pointer.target) changed = true;
+        state.pointer.on = on;
+        if (changed) render();
+        requestAnimationFrame(frame);
+      }
+      render();
+      requestAnimationFrame(frame);
+    </script>
+  </body>
+</html>

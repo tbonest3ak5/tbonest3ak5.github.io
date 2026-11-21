@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dotted globe</title>
+<!--
+  A mockup: the globe drawn as dots fixed to its surface, in the manner of Vercel's Cobe globe, but
+  printed in the site's inks - each dot of land sized by how much light falls on it, like a
+  halftone. Everything is one small fragment shader and a land mask; there is no photograph.
+  Move the pointer to move the sun. (Served by Vite: open /mockups/dot-globe.html.)
+-->
+<style>
+  :root {
+    --ink0: rgb(10, 12, 12);
+    --ink2: rgb(76, 88, 87);
+    --line: rgb(228, 236, 234);
+    --accent: rgb(96, 214, 176);
+    --mono: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ink0); color: var(--line); font: 500 11px/1.5 var(--mono); }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100dvh; display: block; }
+  .panel { position: fixed; top: 16px; right: 16px; display: grid; gap: 10px; justify-items: end; letter-spacing: 0.12em; text-transform: uppercase; }
+  .styles { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  button { font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; background: none; border: 1px solid color-mix(in srgb, var(--line) 25%, transparent); padding: 6px 9px; cursor: pointer; opacity: 0.6; }
+  button[aria-pressed='true'] { opacity: 1; border-color: var(--accent); }
+  label { display: flex; gap: 10px; align-items: center; opacity: 0.75; }
+  input[type='range'] { width: 120px; accent-color: var(--accent); }
+  .stats { position: fixed; left: 16px; bottom: 16px; opacity: 0.45; letter-spacing: 0.12em; text-transform: uppercase; }
+</style>
+</head>
+<body>
+<canvas id="globe"></canvas>
+<div class="panel">
+  <div class="styles" id="styles">
+    <button data-style="0" aria-pressed="true">Halftone</button>
+    <button data-style="1" aria-pressed="false">Even dots</button>
+    <button data-style="2" aria-pressed="false">Jade</button>
+  </div>
+  <label>Density <input id="bands" type="range" min="40" max="160" value="90"></label>
+  <label>Dot size <input id="dot" type="range" min="40" max="120" value="75"></label>
+</div>
+<div class="stats" id="stats">Loading the land…</div>
+
+<script>
+// The site's globe plate (see src/plates.ts): sea greys, with a pale jade.
+const INKS = [[10, 12, 12], [29, 34, 34], [76, 88, 87], [200, 210, 208]];
+const LINE = [228, 236, 234];
+const ACCENT = [96, 214, 176];
+
+// The same placeholder places as the site's pins.
+const PINS = [[64.1, -21.9], [38.7, -9.1], [-33.9, 18.4], [35.0, 135.8], [21.0, 105.8], [49.3, -123.1], [19.4, -99.1], [-13.5, -72.0]];
+
+const FRAGMENT = `
+precision highp float;
+const float PI = 3.14159265;
+
+uniform vec3 ball;        // centre x, y (device pixels, from the bottom left), radius in pixels
+uniform mat3 turn;        // from the view to the globe's own frame (north is +y)
+uniform mat3 toView;      // and back
+uniform sampler2D land;   // 1 on land, 0 at sea, by longitude and latitude
+uniform vec2 light;       // the sun's direction across the screen
+uniform float bands;      // rows of dots from pole to pole
+uniform float dotSize;    // 0..1.2: a dot's largest size, against the gap between dots
+uniform float style;      // 0 halftone, 1 even dots, 2 jade
+uniform float time;
+uniform float pitch;      // the page screen's dot spacing, in device pixels
+uniform vec3 ink0, ink1, ink2, ink3, line, accent;
+uniform vec3 pins[8];
+
+vec3 fromLonLat(float lon, float lat) { return vec3(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon)); }
+
+// The dots sit in rows of latitude, each row with as many as fit round it, so they are evenly
+// spread over the whole globe; alternate rows are shifted by half a dot. Of the three rows
+// nearest a point, find the dot closest to it.
+vec3 nearestDot(vec3 g) {
+  float lon = atan(g.x, g.z);
+  float lat = asin(clamp(g.y, -1.0, 1.0));
+  float gap = PI / bands;
+  float row = floor((lat + 0.5 * PI) / gap);
+  vec3 best = vec3(0.0, 1.0, 0.0);
+  float bestDistance = 1e9;
+  for (int k = -1; k <= 1; k++) {
+    float i = clamp(row + float(k), 0.0, bands - 1.0);
+    float rowLat = -0.5 * PI + (i + 0.5) * gap;
+    float count = max(1.0, floor(2.0 * bands * cos(rowLat) + 0.5));
+    float shift = 0.5 * mod(i, 2.0);
+    float j = floor(lon / (2.0 * PI) * count - shift + 0.5);
+    vec3 c = fromLonLat((j + shift) / count * 2.0 * PI, rowLat);
+    float d = distance(g, c);
+    if (d < bestDistance) { bestDistance = d; best = c; }
+  }
+  return best;
+}
+
+float onLand(vec3 c) {
+  vec2 where = vec2(atan(c.x, c.z) / (2.0 * PI) + 0.5, 0.5 - asin(clamp(c.y, -1.0, 1.0)) / PI);
+  return step(0.5, texture2D(land, where).r);
+}
+
+vec3 inks(float x) {
+  x = clamp(x, 0.0, 1.0) * 3.0;
+  vec3 c = mix(ink0, ink1, clamp(x, 0.0, 1.0));
+  c = mix(c, ink2, clamp(x - 1.0, 0.0, 1.0));
+  return mix(c, ink3, clamp(x - 2.0, 0.0, 1.0));
+}
+
+void main() {
+  vec2 pixel = gl_FragCoord.xy;
+  vec2 s = (pixel - ball.xy) / ball.z;
+  float r = length(s);
+  float px = 1.0 / ball.z;
+  vec3 sun = normalize(vec3(light, 0.9));
+
+  // The page: the site's own halftone screen, faint, darkening away from the globe.
+  vec2 cell = mat2(0.7071, 0.7071, -0.7071, 0.7071) * pixel / pitch;
+  float paper = 0.05 + 0.05 * exp(-max(r - 1.0, 0.0) * 1.5);
+  float paperDot = 1.0 - smoothstep(0.56 * sqrt(paper) - 0.1, 0.56 * sqrt(paper) + 0.1, length(fract(cell) - 0.5));
+  vec3 colour = mix(inks(paper - 0.05), inks(paper + 0.08), paperDot);
+
+  // A glow of air beyond the edge, on the sunlit side.
+  vec3 edge = vec3(s / max(r, 1e-6), 0.0);
+  float sunlit = smoothstep(-0.4, 0.7, dot(edge, sun));
+  float glow = exp(-max(r - 1.0, 0.0) * 14.0) * step(1.0, r) * (0.1 + 0.9 * sunlit);
+  colour = mix(colour, style > 1.5 ? accent : ink3, (style > 0.5 ? 0.16 : 0.08) * glow);
+
+  if (r < 1.0 + 2.0 * px) {
+    vec3 p = vec3(s, sqrt(max(0.0, 1.0 - r * r))); // the point of the globe facing us, z towards us
+    vec3 g = turn * p;
+    vec3 c = nearestDot(g);
+    float d = distance(g, c);
+    float land = onLand(c);
+
+    float facing = dot(p, sun);
+    float lit = smoothstep(-0.15, 0.35, facing) * (0.25 + 0.75 * max(facing, 0.0)); // 0 at night .. 1 under the sun
+
+    // The globe itself: dark ink, a little lighter where the sun is, and at the rim.
+    float rim = pow(1.0 - p.z, 3.0);
+    vec3 base = mix(ink0, ink1, 0.35 + 0.65 * lit) + 0.06 * rim * (style > 1.5 ? accent : ink3) * (0.2 + 0.8 * lit);
+
+    // Each dot: its size and ink. (A pixel covers more of the surface towards the rim, where the
+    // ground is seen at a slant, so the dots' edges are softened more there.)
+    float gap = PI / bands;
+    float soft = 0.8 * px / max(p.z, 0.2);
+    float tone = style > 0.5 && style < 1.5 ? 1.0 : 0.12 + 0.88 * lit;
+    float landRadius = 0.5 * gap * dotSize * sqrt(tone);
+    float seaRadius = style > 0.5 && style < 1.5 ? 0.0 : 0.5 * gap * dotSize * 0.28;
+    float radius = mix(seaRadius, landRadius, land);
+    float inDot = 1.0 - smoothstep(radius - soft, radius + soft, d);
+
+    vec3 landInk = style > 1.5 ? accent * (0.3 + 0.7 * lit) : mix(ink2, ink3, 0.15 + 0.75 * lit);
+    if (style > 0.5 && style < 1.5) landInk = mix(ink2 * 0.8, line, 0.1 + 0.9 * lit);
+    vec3 seaInk = mix(ink1, ink2, 0.3 + 0.7 * lit);
+    vec3 globe = mix(base, mix(seaInk, landInk, land), inDot);
+
+    float inside = 1.0 - smoothstep(1.0 - px, 1.0 + px, r);
+    colour = mix(colour, globe, inside);
+  }
+
+  // The pins: a head on a short stem, standing off the globe, with a slow ring around it.
+  for (int i = 0; i < 8; i++) {
+    vec3 at = toView * pins[i];
+    if (at.z < 0.05) continue;
+    float show = smoothstep(0.05, 0.3, at.z);
+    vec2 foot = at.xy;
+    vec2 head = at.xy * 1.08;
+    vec2 along = head - foot;
+    float t = clamp(dot(s - foot, along) / max(dot(along, along), 1e-6), 0.0, 1.0);
+    float stem = 1.0 - smoothstep(0.5 * px, 1.3 * px, length(s - foot - t * along));
+    colour = mix(colour, line, 0.6 * stem * show);
+    float h = length(s - head) / px; // in pixels
+    float ringAt = 5.0 + 14.0 * fract(0.4 * time + float(i) * 0.37);
+    float ring = (1.0 - smoothstep(0.6, 1.6, abs(h - ringAt))) * (1.0 - fract(0.4 * time + float(i) * 0.37));
+    colour = mix(colour, accent, 0.5 * ring * show);
+    colour = mix(colour, ink0, (1.0 - smoothstep(5.5, 6.5, h)) * show);
+    colour = mix(colour, accent, (1.0 - smoothstep(3.5, 4.5, h)) * show);
+  }
+
+  gl_FragColor = vec4(colour, 1.0);
+}`;
+
+const VERTEX = `attribute vec2 corner; void main() { gl_Position = vec4(corner, 0.0, 1.0); }`;
+
+const canvas = document.getElementById('globe');
+const gl = canvas.getContext('webgl', { antialias: false });
+const shader = (type, source) => {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, source);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+};
+const program = gl.createProgram();
+gl.attachShader(program, shader(gl.VERTEX_SHADER, VERTEX));
+gl.attachShader(program, shader(gl.FRAGMENT_SHADER, FRAGMENT));
+gl.linkProgram(program);
+gl.useProgram(program);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+const at = (name) => gl.getUniformLocation(program, name);
+
+const unit = (c) => c.map((v) => v / 255);
+INKS.forEach((ink, i) => gl.uniform3fv(at('ink' + i), unit(ink)));
+gl.uniform3fv(at('line'), unit(LINE));
+gl.uniform3fv(at('accent'), unit(ACCENT));
+const onGlobe = ([lat, lon]) => {
+  const phi = (lat * Math.PI) / 180, lambda = (lon * Math.PI) / 180;
+  return [Math.cos(phi) * Math.sin(lambda), Math.sin(phi), Math.cos(phi) * Math.cos(lambda)];
+};
+gl.uniform3fv(at('pins'), new Float32Array(PINS.flatMap(onGlobe)));
+
+// The land mask, made from the site's Earth photograph: wherever it is not clearly sea-blue is
+// land (or ice). On the site this would be a tiny file of its own; its size is shown below.
+const MASK = { width: 1024, height: 512 };
+const stats = document.getElementById('stats');
+const photo = new Image();
+photo.onload = () => {
+  const scratch = document.createElement('canvas');
+  scratch.width = MASK.width;
+  scratch.height = MASK.height;
+  const c = scratch.getContext('2d', { willReadFrequently: true });
+  c.drawImage(photo, 0, 0, MASK.width, MASK.height);
+  const rgba = c.getImageData(0, 0, MASK.width, MASK.height).data;
+  const mask = new Uint8Array(MASK.width * MASK.height);
+  for (let i = 0; i < mask.length; i++) {
+    const [r, g, b] = [rgba[4 * i], rgba[4 * i + 1], rgba[4 * i + 2]];
+    mask[i] = b - Math.max(r, g) < 22 ? 255 : 0;
+  }
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, MASK.width, MASK.height, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, mask);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  // How big the mask would be as a file of its own: half this size is plenty for the dots.
+  const small = document.createElement('canvas');
+  small.width = MASK.width / 2;
+  small.height = MASK.height / 2;
+  const sc = small.getContext('2d');
+  const out = sc.createImageData(small.width, small.height);
+  for (let y = 0; y < small.height; y++) {
+    for (let x = 0; x < small.width; x++) {
+      const v = mask[2 * y * MASK.width + 2 * x];
+      const k = 4 * (y * small.width + x);
+      out.data[k] = out.data[k + 1] = out.data[k + 2] = v;
+      out.data[k + 3] = 255;
+    }
+  }
+  sc.putImageData(out, 0, 0);
+  small.toBlob((blob) => (maskBytes = blob.size), 'image/png');
+  ready = true;
+};
+photo.src = '/earth/blue-marble.jpg';
+let ready = false;
+let maskBytes = 0;
+
+// Controls.
+let style = 0;
+document.querySelectorAll('#styles button').forEach((button) =>
+  button.addEventListener('click', () => {
+    style = Number(button.dataset.style);
+    document.querySelectorAll('#styles button').forEach((b) => b.setAttribute('aria-pressed', String(b === button)));
+  }),
+);
+const bands = document.getElementById('bands');
+const dot = document.getElementById('dot');
+
+// The sun follows the pointer; with none, it is up and to the left.
+let light = [-0.6, 0.45];
+let target = [...light];
+addEventListener('pointermove', (e) => {
+  const { cx, cy, radius } = layout();
+  target = [(e.clientX - cx) / radius, -(e.clientY - cy) / radius].map((v) => Math.max(-1.6, Math.min(1.6, v)));
+});
+
+function layout() {
+  const w = innerWidth, h = innerHeight;
+  return { cx: w * 0.5, cy: h * 0.52, radius: Math.min(w, h) * 0.36 };
+}
+
+// Rotations, written row by row. (GLSL reads a matrix column by column, so a matrix passed
+// as written arrives as its transpose - which is exactly the inverse of a rotation.)
+const multiply = (a, b) => Array.from({ length: 9 }, (_, k) => {
+  const r = Math.floor(k / 3), c = k % 3;
+  return a[3 * r] * b[c] + a[3 * r + 1] * b[3 + c] + a[3 * r + 2] * b[6 + c];
+});
+const transpose = (m) => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+const aboutY = (a) => [Math.cos(a), 0, Math.sin(a), 0, 1, 0, -Math.sin(a), 0, Math.cos(a)];
+const aboutX = (a) => [1, 0, 0, 0, Math.cos(a), -Math.sin(a), 0, Math.sin(a), Math.cos(a)];
+
+let last = performance.now();
+let frameTime = 16;
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  frameTime += ((now - last) - frameTime) * 0.05;
+  last = now;
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  const w = Math.round(innerWidth * ratio), h = Math.round(innerHeight * ratio);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+    gl.viewport(0, 0, w, h);
+  }
+  light = light.map((v, i) => v + (target[i] - v) * Math.min(1, dt * 4));
+
+  const { cx, cy, radius } = layout();
+  const toView = multiply(aboutX(0.35), aboutY(-0.12 * now / 1000 - 1.2)); // from the globe's frame to the view
+  gl.uniformMatrix3fv(at('turn'), false, toView); // arrives transposed: from the view to the globe
+  gl.uniformMatrix3fv(at('toView'), false, transpose(toView));
+  gl.uniform3f(at('ball'), cx * ratio, h - cy * ratio, radius * ratio);
+  gl.uniform2f(at('light'), light[0], light[1]);
+  gl.uniform1f(at('bands'), Number(bands.value));
+  gl.uniform1f(at('dotSize'), Number(dot.value) / 100);
+  gl.uniform1f(at('style'), ready ? style : 1);
+  gl.uniform1f(at('time'), now / 1000);
+  gl.uniform1f(at('pitch'), Math.max(4, 7 * ratio));
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+  if (ready) {
+    stats.textContent = `Land mask 512×256 PNG · ${(maskBytes / 1024).toFixed(1)} KB · shader ${FRAGMENT.length.toLocaleString()} characters · ${Math.round(1000 / frameTime)} fps`;
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

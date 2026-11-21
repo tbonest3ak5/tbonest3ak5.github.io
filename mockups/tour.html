@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Map tour</title>
+    <!-- A throwaway page that maps out the camera's path over the White Mountains behind the
+         site, as recorded from the running site (the middle of the page over the map, every two
+         seconds, for one whole loop), on a laptop-sized page and on a phone. Not part of the site. -->
+    <style>
+      :root { --mono: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace; --paper: #0a0b0f; --ink: #e4e7ee; --dim: #7d8496; --rule: #23262f; }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; background: var(--paper); color: var(--ink); font: 400 13px/1.5 var(--mono); }
+      main { max-width: 1300px; margin: 0 auto; padding: 24px 20px 40px; }
+      h1 { font-weight: 400; font-size: 20px; margin: 0 0 4px; }
+      .lede { color: var(--dim); margin: 0 0 14px; max-width: 90ch; }
+      .controls { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 10px 0; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); margin-bottom: 12px; }
+      .controls input[type='range'] { width: min(420px, 70vw); accent-color: #608eff; }
+      button { font: inherit; font-size: 11px; color: var(--ink); background: #15171e; border: 1px solid var(--rule); padding: 5px 10px; text-transform: uppercase; letter-spacing: 0.08em; cursor: pointer; }
+      label { color: var(--dim); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+      .key { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 6px; }
+      #readout { color: var(--ink); min-width: 32ch; }
+      canvas { width: 100%; display: block; border: 1px solid var(--rule); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>The camera's path over the White Mountains</h1>
+      <p class="lede">
+        Where the middle of the page sits over the map, recorded from the running site: one dot
+        every two seconds (close together = slow, where a summit is in view; spread out = fast).
+        The box is what is on screen at the slider's time. Laptop: a 1440×900 page. Phone: 375×812.
+      </p>
+      <div class="controls">
+        <button id="play">Play ×20</button>
+        <input id="time" type="range" min="0" max="1" step="0.0005" value="0" />
+        <span id="readout"></span>
+        <label><input type="checkbox" id="showDesk" checked /><span class="key" style="background:#608eff"></span>Laptop</label>
+        <label><input type="checkbox" id="showPhone" checked /><span class="key" style="background:#ff5cb0"></span>Phone</label>
+      </div>
+      <canvas id="map"></canvas>
+    </main>
+
+    <script type="module">
+      import { TERRAIN, SUMMITS } from '/src/terrain-data.ts';
+
+      // Recorded from the site (tens of metres east and north of the map's middle, every 2 s).
+      const DESK_RAW = [[-946,-24],[-987,-23],[-1027,-22],[-1067,-25],[-1106,-32],[-1143,-46],[-1174,-70],[-1198,-95],[-1220,-120],[-1242,-147],[-1265,-175],[-1287,-204],[-1306,-236],[-1321,-270],[-1334,-305],[-1344,-340],[-1352,-376],[-1358,-413],[-1363,-450],[-1367,-487],[-1369,-524],[-1371,-561],[-1371,-598],[-1369,-633],[-1368,-667],[-1366,-701],[-1364,-736],[-1362,-770],[-1359,-804],[-1355,-838],[-1349,-872],[-1340,-905],[-1325,-936],[-1304,-963],[-1273,-975],[-1244,-959],[-1223,-931],[-1207,-901],[-1194,-869],[-1183,-837],[-1172,-804],[-1162,-772],[-1150,-739],[-1137,-708],[-1121,-677],[-1101,-645],[-1072,-611],[-1040,-577],[-1005,-546],[-970,-516],[-933,-487],[-894,-461],[-853,-439],[-810,-421],[-770,-411],[-736,-407],[-702,-403],[-668,-403],[-634,-407],[-605,-426],[-588,-457],[-580,-492],[-577,-527],[-577,-563],[-573,-598],[-564,-633],[-550,-669],[-530,-708],[-506,-751],[-478,-796],[-446,-845],[-414,-895],[-382,-950],[-350,-1006],[-321,-1064],[-293,-1121],[-264,-1173],[-230,-1221],[-189,-1264],[-135,-1297],[-68,-1310],[5,-1289],[70,-1251],[122,-1210],[166,-1164],[200,-1111],[226,-1053],[247,-989],[264,-914],[277,-833],[287,-755],[296,-686],[305,-626],[315,-575],[322,-532],[328,-496],[332,-462],[337,-428],[341,-394],[345,-360],[350,-326],[355,-292],[361,-258],[368,-223],[378,-184],[393,-140],[414,-96],[446,-58],[488,-33],[534,-15],[580,3],[621,22],[656,40],[685,59],[713,79],[739,101],[763,126],[785,152],[805,179],[824,208],[842,237],[858,267],[872,299],[885,330],[897,364],[914,401],[939,440],[972,479],[1008,515],[1045,550],[1081,586],[1115,623],[1148,661],[1180,700],[1205,735],[1224,767],[1237,799],[1244,832],[1246,867],[1247,901],[1247,935],[1246,969],[1243,1003],[1239,1038],[1235,1072],[1231,1108],[1232,1150],[1242,1197],[1258,1245],[1279,1291],[1304,1336],[1333,1381],[1360,1427],[1388,1466],[1415,1496],[1446,1517],[1488,1532],[1540,1537],[1600,1530],[1667,1512],[1744,1490],[1830,1464],[1911,1439],[1988,1410],[2062,1377],[2128,1344],[2188,1313],[2242,1286],[2290,1262],[2336,1236],[2373,1207],[2394,1174],[2402,1140],[2404,1106],[2400,1072],[2393,1039],[2382,1006],[2370,974],[2357,942],[2344,911],[2330,879],[2313,846],[2289,813],[2261,783],[2227,759],[2190,743],[2148,732],[2100,722],[2050,699],[2007,669],[1968,633],[1927,591],[1882,549],[1834,510],[1784,475],[1734,443],[1685,412],[1634,381],[1583,349],[1530,312],[1474,268],[1419,225],[1363,194],[1303,179],[1247,182],[1202,198],[1167,218],[1138,239],[1111,266],[1085,294],[1058,321],[1029,346],[996,366],[958,372],[922,359],[895,333],[876,304],[862,273],[850,240],[839,208],[827,176],[814,144],[800,113],[783,81],[765,51],[744,21],[716,-10],[684,-41],[648,-70],[611,-95],[571,-118],[530,-137],[487,-148],[444,-149],[404,-139],[374,-122],[349,-99],[327,-72],[307,-45],[288,-16],[268,12],[248,40],[227,67],[205,93],[181,120],[152,149],[118,180],[76,210],[27,240],[-30,270],[-94,299],[-165,328],[-239,349],[-306,351],[-365,339],[-422,320],[-478,297],[-537,268],[-594,236],[-648,198],[-687,147],[-706,93],[-716,47],[-737,15],[-766,-5],[-801,-17],[-841,-23],[-882,-25],[-923,-25],[-964,-23]];
+      const PHONE_RAW = [[1002,357],[997,380],[992,402],[986,424],[979,446],[971,468],[963,490],[955,511],[948,533],[940,555],[934,577],[929,600],[927,624],[928,649],[932,674],[941,697],[953,719],[967,739],[983,758],[999,777],[1015,795],[1032,813],[1048,831],[1065,848],[1083,866],[1104,884],[1127,899],[1154,906],[1180,897],[1194,874],[1196,844],[1193,812],[1185,780],[1176,748],[1166,716],[1156,684],[1146,653],[1135,621],[1125,590],[1114,559],[1104,529],[1094,499],[1084,472],[1074,445],[1064,420],[1054,395],[1044,370],[1032,346],[1021,324],[1009,303],[997,283],[985,265],[972,248],[959,230],[943,213],[926,195],[907,178],[886,161],[862,145],[837,129],[811,113],[785,98],[761,83],[740,66],[720,46],[705,24],[695,-1],[692,-27],[695,-53],[702,-78],[712,-102],[724,-125],[737,-145],[750,-164],[765,-181],[781,-198],[798,-213],[816,-228],[835,-241],[855,-251],[877,-259],[900,-263],[922,-262],[943,-255],[959,-244],[972,-230],[983,-215],[992,-199],[999,-182],[1004,-164],[1009,-146],[1012,-127],[1014,-109],[1016,-90],[1018,-71],[1019,-51],[1021,-29],[1022,-7],[1022,16],[1023,37],[1023,57],[1024,77],[1024,97],[1024,117],[1024,137],[1023,157],[1023,177],[1022,197],[1021,217],[1019,238],[1017,259],[1015,281],[1012,304],[1008,327],[1004,351]];
+
+      // The routes' stops (from terrain.ts), to mark the peaks the tour is aimed at.
+      const ROUTE = ['Mt Washington', 'Mt Jefferson', 'Mt Adams', 'Mt Madison', 'Middle Carter', 'South Carter', 'Carter Dome', 'Wildcat A', 'Mt Isolation', 'Mt Eisenhower', 'Mt Pierce', 'Mt Jackson', 'Mt Willey', 'Mt Field', 'Mt Tom', 'Mt Hale', 'North Twin', 'South Twin', 'Galehead Mtn', 'Mt Garfield', 'Mt Lafayette', 'Mt Lincoln', 'Mt Liberty', 'Mt Flume', 'Owls Head', 'Mt Bond', 'Bondcliff', 'Mt Hancock', 'Mt Carrigain', 'Mt Monroe'];
+      const CLOSE_ROUTE = ['Mt Washington', 'Mt Monroe', 'Mt Eisenhower', 'Mt Isolation', 'Mt Jefferson', 'Mt Adams', 'Mt Madison'];
+
+      const STEP = 2; // seconds between samples
+      const SWAY = 0.1; // radians the view turns either way (terrain.ts), over 233 s
+      // One whole lap: up to the sample nearest the start again.
+      const lapOf = (pts) => {
+        let best = pts.length - 1, bestD = Infinity;
+        for (let i = Math.floor(pts.length * 0.5); i < pts.length; i++) {
+          const d = Math.hypot(pts[i][0] - pts[0][0], pts[i][1] - pts[0][1]);
+          if (d < bestD) [best, bestD] = [i, d];
+        }
+        return pts.slice(0, best).map(([x, y]) => [x * 10, y * 10]);
+      };
+      const TOURS = [
+        { name: 'Laptop', pts: lapOf(DESK_RAW), colour: '#608eff', box: [1440 * 7.78, 900 * 7.78], toggle: 'showDesk' },
+        { name: 'Phone', pts: PHONE_RAW.slice(0, -1).map(([x, y]) => [x * 10, y * 10]), colour: '#ff5cb0', box: [375 * 13.33, 812 * 13.33], toggle: 'showPhone' },
+      ];
+
+      // The part of the map to draw: around the tours and the route's peaks.
+      const all = [...TOURS.flatMap((t) => t.pts), ...SUMMITS.filter((s) => ROUTE.includes(s.name)).map((s) => [s.x, s.y])];
+      const pad = 7000;
+      const [minX, maxX] = [Math.min(...all.map((p) => p[0])) - pad, Math.max(...all.map((p) => p[0])) + pad];
+      const [minY, maxY] = [Math.min(...all.map((p) => p[1])) - pad, Math.max(...all.map((p) => p[1])) + pad];
+
+      // The heights, from the site's own map image.
+      const image = new Image();
+      await new Promise((resolve) => { image.onload = resolve; image.src = '/' + TERRAIN.url; });
+      const read = document.createElement('canvas');
+      read.width = TERRAIN.width; read.height = TERRAIN.height;
+      const rctx = read.getContext('2d', { colorSpace: 'srgb' });
+      rctx.drawImage(image, 0, 0);
+      const raw = rctx.getImageData(0, 0, TERRAIN.width, TERRAIN.height).data;
+      const heightAtTexel = (i, j) => {
+        i = Math.max(0, Math.min(TERRAIN.width - 1, i)); j = Math.max(0, Math.min(TERRAIN.height - 1, j));
+        const k = (j * TERRAIN.width + i) * 4;
+        return raw[k] * 256 + raw[k + 1];
+      };
+
+      const canvas = document.getElementById('map');
+      const ctx = canvas.getContext('2d');
+      let scale = 1, ratio = 1, relief = null;
+      const toPage = (x, y) => [(x - minX) / scale, (maxY - y) / scale];
+
+      // The relief, drawn once: lit from the north-west, with contours every 100 m.
+      function drawRelief() {
+        ratio = Math.min(2, devicePixelRatio || 1);
+        const cssW = canvas.clientWidth;
+        scale = (maxX - minX) / cssW; // metres per CSS pixel
+        const cssH = (maxY - minY) / scale;
+        canvas.width = Math.round(cssW * ratio); canvas.height = Math.round(cssH * ratio);
+        canvas.style.height = cssH + 'px';
+        const w = canvas.width, h = canvas.height;
+        const out = ctx.createImageData(w, h);
+        const m = scale / ratio; // metres per device pixel
+        for (let py = 0; py < h; py++) {
+          for (let px = 0; px < w; px++) {
+            const x = minX + px * m, y = maxY - py * m;
+            const ti = x / TERRAIN.texel + TERRAIN.width / 2, tj = -y / TERRAIN.texel + TERRAIN.height / 2;
+            const i = Math.floor(ti), j = Math.floor(tj);
+            const here = heightAtTexel(i, j), east = heightAtTexel(i + 1, j), south = heightAtTexel(i, j + 1);
+            const dx = (east - here) / TERRAIN.texel * 2, dy = (here - south) / TERRAIN.texel * 2; // slope east and north
+            const n = [-dx, -dy, 1], len = Math.hypot(...n);
+            const sun = [-0.55, 0.6, 0.8], sl = Math.hypot(...sun);
+            const shade = Math.max(0, Math.min(1, 0.5 + 1.4 * ((n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2]) / len / sl - sun[2] / sl)));
+            const high = Math.max(0, Math.min(1, (here - 300) / 1600));
+            let v = 14 + 70 * shade * shade + 18 * high;
+            const level = here / 100, frac = Math.abs(level - Math.round(level));
+            const index = Math.round(level) % 5 === 0;
+            const step = Math.max(0.02, (Math.abs(east - here) + Math.abs(south - here)) / 100);
+            if (frac < step * (index ? 0.9 : 0.55)) v += index ? 30 : 16;
+            const k = (py * w + px) * 4;
+            out.data[k] = v * 0.92; out.data[k + 1] = v * 0.95; out.data[k + 2] = v * 1.08; out.data[k + 3] = 255;
+          }
+        }
+        relief = out;
+      }
+
+      const MARK_FONT = '500 10.5px ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace';
+      const state = { t: 0, playing: false };
+      const slider = document.getElementById('time');
+      const readout = document.getElementById('readout');
+
+      function along(pts, seconds) {
+        const f = ((seconds / STEP) % pts.length + pts.length) % pts.length;
+        const i = Math.floor(f), u = f - i;
+        const [a, b] = [pts[i], pts[(i + 1) % pts.length]];
+        return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+      }
+
+      function draw() {
+        ctx.putImageData(relief, 0, 0);
+        ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+        // The summits: the route's stops brighter, the rest faint.
+        ctx.font = MARK_FONT;
+        for (const s of SUMMITS) {
+          const [x, y] = toPage(s.x, s.y);
+          const stop = ROUTE.includes(s.name) || CLOSE_ROUTE.includes(s.name);
+          ctx.strokeStyle = ctx.fillStyle = stop ? 'rgba(228,231,238,0.85)' : 'rgba(228,231,238,0.4)';
+          ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(x - 3.5, y); ctx.lineTo(x + 3.5, y); ctx.moveTo(x, y - 3.5); ctx.lineTo(x, y + 3.5); ctx.stroke();
+          ctx.fillText(s.name.toUpperCase(), x + 6, y - 3);
+        }
+        const longest = Math.max(...TOURS.map((t) => t.pts.length * STEP));
+        for (const tour of TOURS) {
+          if (!document.getElementById(tour.toggle).checked) continue;
+          const lap = tour.pts.length * STEP;
+          // The path, and a dot every two seconds; a ring and the minute every minute.
+          ctx.strokeStyle = tour.colour; ctx.globalAlpha = 0.55; ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          tour.pts.forEach(([x, y], i) => { const [px, py] = toPage(x, y); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+          ctx.closePath(); ctx.stroke();
+          ctx.globalAlpha = 1; ctx.fillStyle = tour.colour;
+          tour.pts.forEach(([x, y], i) => {
+            const [px, py] = toPage(x, y);
+            ctx.beginPath(); ctx.arc(px, py, 1.6, 0, 2 * Math.PI); ctx.fill();
+            if ((i * STEP) % 60 === 0) {
+              ctx.beginPath(); ctx.arc(px, py, 4, 0, 2 * Math.PI); ctx.strokeStyle = tour.colour; ctx.lineWidth = 1; ctx.stroke();
+              ctx.fillText(`${(i * STEP) / 60}m`, px + 6, py + 12);
+            }
+          });
+          // What is on screen now: the page's box, turned by the view's slight sway.
+          const seconds = (state.t * longest) % lap;
+          const [cx, cy] = along(tour.pts, seconds);
+          const angle = SWAY * Math.sin((2 * Math.PI * seconds) / 233);
+          const [bw, bh] = tour.box;
+          const [px, py] = toPage(cx, cy);
+          ctx.save();
+          ctx.translate(px, py); ctx.rotate(-angle);
+          ctx.strokeStyle = tour.colour; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+          ctx.strokeRect(-bw / 2 / scale, -bh / 2 / scale, bw / scale, bh / scale);
+          ctx.setLineDash([]);
+          ctx.beginPath(); ctx.arc(0, 0, 4, 0, 2 * Math.PI); ctx.fill();
+          ctx.restore();
+        }
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        const desk = TOURS[0].pts.length * STEP, phone = TOURS[1].pts.length * STEP;
+        const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+        readout.textContent = `laptop ${fmt((state.t * longest) % desk)} of ${fmt(desk)} · phone ${fmt((state.t * longest) % phone)} of ${fmt(phone)}`;
+      }
+
+      slider.addEventListener('input', () => { state.t = +slider.value; draw(); });
+      for (const t of TOURS) document.getElementById(t.toggle).addEventListener('change', draw);
+      const play = document.getElementById('play');
+      play.addEventListener('click', () => { state.playing = !state.playing; play.textContent = state.playing ? 'Pause' : 'Play ×20'; });
+      window.addEventListener('resize', () => { drawRelief(); draw(); });
+      let last = performance.now();
+      const frame = (now) => {
+        const dt = (now - last) / 1000; last = now;
+        if (state.playing) {
+          const longest = Math.max(...TOURS.map((t) => t.pts.length * STEP));
+          state.t = (state.t + (dt * 20) / longest) % 1;
+          slider.value = state.t; draw();
+        }
+        requestAnimationFrame(frame);
+      };
+      drawRelief(); draw();
+      window.tourMap = { state, draw };
+      requestAnimationFrame(frame);
+    </script>
+  </body>
+</html>
