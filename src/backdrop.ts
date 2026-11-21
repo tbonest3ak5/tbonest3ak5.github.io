@@ -429,7 +429,7 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
   // colours but numbers (its heights), which must arrive exactly as stored.
   let now = 0;
   const load = (unit: number, url: string, setUp: (image: HTMLImageElement) => void) => {
-    const loaded = { at: -1 }; // when it arrived (seconds of animation time), once it has
+    const loaded: { at: number | null } = { at: null }; // when it arrived (seconds of animation time), once it has
     const image = new Image();
     image.onload = () => {
       gl.activeTexture(gl.TEXTURE0 + unit);
@@ -441,7 +441,7 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
       loaded.at = now;
     };
     image.src = import.meta.env.BASE_URL + url;
-    return () => (loaded.at < 0 ? 0 : Math.min(1, (now - loaded.at) / FADE_IN));
+    return () => (loaded.at === null ? 0 : Math.min(1, (now - loaded.at) / FADE_IN));
   };
 
   // The map's heights: looked up pixel by pixel (the shader blends them itself; see heightAt).

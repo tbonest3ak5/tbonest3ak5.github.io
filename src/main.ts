@@ -88,7 +88,9 @@ const MODE: Record<Phase, Mode> = {
   toGlobe: 'globe', globe: 'globe', fromGlobe: 'sphere',
 };
 
-const SPIN_AXIS = normalize([0.25, 1, 0.1]); // a globe on a tilted stand
+// A globe on a tilted stand: leaning a little to the side, and with its north pole tipped about
+// 23 degrees towards us (the Earth's own tilt), so that we look down on the northern lands.
+const SPIN_AXIS = normalize([0.2, 1, 0.42]);
 const SPIN_SPEED = 0.4; // radians per second
 const SPIN_UP = 2; // seconds to get up to speed
 const SPHERE_SIZE = 0.3; // radius of the sphere, as a fraction of the shorter side of the stage
@@ -572,7 +574,8 @@ function watchFrameTime(dt: number): void {
 }
 
 function frame(now: number): void {
-  const dt = (now - lastFrame) / 1000;
+  // (The first frame's time can be a moment before the page started counting, so never step back.)
+  const dt = Math.max(0, (now - lastFrame) / 1000);
   lastFrame = now;
   watchFrameTime(dt);
   update(Math.min(0.05, dt));
@@ -652,7 +655,7 @@ function render(): void {
 
   ctx.clearRect(0, 0, width, height);
 
-  drawSummits(ctx, map, width, height, scene.plate.line, mapShow, avoid);
+  drawSummits(ctx, map, width, height, scene.plate.line, scene.plate.inks[0], mapShow, avoid);
 
   if (scene.fade > 0) draw(ctx, scene, size);
   if (globe.show > 0) drawGlobe(ctx, view, scene.plate, globe, Math.max(2.4, Math.min(3.8, size * 0.004)), light);

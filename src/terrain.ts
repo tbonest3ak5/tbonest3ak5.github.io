@@ -53,7 +53,7 @@ const CLOSE_ROUTE = [
 ];
 const SMALL_PAGE = 600; // CSS pixels: a page whose shorter side is less than this (a phone) takes the close tour
 const SWAY = 0.1; // radians the view turns either way as it goes
-const LABEL_ROOM = 140; // CSS pixels a summit's name takes beside its mark
+const LABEL_ROOM = 150; // CSS pixels a summit's name takes beside its mark
 
 // The route as a smooth closed curve through the peaks (a Catmull-Rom spline), cut into steps of
 // equal length - and then smoothed a little more, so that where it turns sharply at a peak the
@@ -122,7 +122,7 @@ const stepNear = (path: [number, number][], summit: Summit) =>
  */
 function roomOn(side: Side, x: number, y: number, width: number, height: number, avoid: Obstacles): number {
   const [left, right] = side === 'right' ? [x - 6, x + LABEL_ROOM] : [x - LABEL_ROOM, x + 6];
-  const [top, bottom] = [y - 14, y + 14];
+  const [top, bottom] = [y - MARK_HALF_HEIGHT, y + MARK_HALF_HEIGHT];
   let room = Math.min(left, top, width - right, height - bottom);
   room = Math.min(room, Math.hypot(x - avoid.circle.x, y - avoid.circle.y) - avoid.circle.radius);
   for (const box of avoid.boxes) {
@@ -397,8 +397,10 @@ function onPage(view: MapView, x: number, y: number, width: number, height: numb
 const sides = new Map<string, Side>();
 
 /**
- * Mark the summits: a small cross, and the name and height in small type. Marks fade out near
- * the obstacles (the ball and the text) and the page's edges.
+ * Mark the summits: a small cross, and the name and height in small type, each with a halo of
+ * the paper's colour, as on a printed map, so that they stand clear of the dots and contour
+ * lines beneath - most of all on the high ground, where the accent ink is printed. Marks fade
+ * out near the obstacles (the ball and the text) and the page's edges.
  *
  * The canvas draws text with each letter snapped to the pixel grid, so text drawn afresh every
  * frame at a slowly changing position hops a pixel at a time and shimmers. Instead each mark is
@@ -411,6 +413,7 @@ export function drawSummits(
   width: number,
   height: number,
   ink: Colour,
+  paper: Colour,
   show: number,
   avoid: Obstacles,
 ): void {
@@ -421,9 +424,9 @@ export function drawSummits(
     const other: Side = side === 'right' ? 'left' : 'right';
     if (roomOn(other, x, y, width, height, avoid) > roomOn(side, x, y, width, height, avoid) + 20) side = other;
     sides.set(summit.name, side);
-    const alpha = 0.45 * show * smoothstep(0, 30, roomOn(side, x, y, width, height, avoid));
+    const alpha = show * smoothstep(0, 30, roomOn(side, x, y, width, height, avoid));
     if (alpha < 0.01) continue;
-    const mark = markFor(summit, side, ink, ctx.getTransform().a);
+    const mark = markFor(summit, side, ink, paper, ctx.getTransform().a);
     ctx.globalAlpha = alpha;
     ctx.drawImage(mark.image, x - mark.originX, y - MARK_HALF_HEIGHT, mark.width, 2 * MARK_HALF_HEIGHT);
   }
@@ -432,9 +435,12 @@ export function drawSummits(
 
 // --- The marks, drawn once each -------------------------------------------------------------------
 
-const MARK_FONT = '500 10.5px ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace';
-const MARK_HALF_HEIGHT = 14; // CSS pixels above and below the summit
+const MARK_FONT = '500 11.5px ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace';
+const MARK_HALF_HEIGHT = 16; // CSS pixels above and below the summit
 const MARK_MARGIN = 5; // CSS pixels between the summit and the near edge of its mark
+const MARK_INK = 0.5; // how strongly the marks are printed (they are meant to be noticed, not read)...
+const MARK_HALO = 0.75; // ...and how strongly their halos clear the ground beneath them
+const HALO_WIDTH = 4; // CSS pixels across the halo's outline (half of it either side of the line)
 
 interface Mark {
   image: HTMLCanvasElement;
@@ -445,11 +451,11 @@ interface Mark {
 let marks = new Map<string, Mark>();
 let marksKey = '';
 
-/** A summit's mark with its name on the given side, in the given ink, at the screen's pixel density: made the first time it is needed. */
-function markFor(summit: Summit, side: Side, ink: Colour, pixelRatio: number): Mark {
-  // The marks are made again when the ink changes (as one plate fades into the next) or the
+/** A summit's mark with its name on the given side, in the given inks, at the screen's pixel density: made the first time it is needed. */
+function markFor(summit: Summit, side: Side, ink: Colour, paper: Colour, pixelRatio: number): Mark {
+  // The marks are made again when the inks change (as one plate fades into the next) or the
   // pixel density does.
-  const key = `${css(ink)} ${pixelRatio}`;
+  const key = `${css(ink)} ${css(paper)} ${pixelRatio}`;
   if (key !== marksKey) {
     marks = new Map();
     marksKey = key;
@@ -462,7 +468,7 @@ function markFor(summit: Summit, side: Side, ink: Colour, pixelRatio: number): M
     const draw = image.getContext('2d')!;
     draw.font = MARK_FONT;
     const textWidth = Math.max(draw.measureText(name).width, draw.measureText(feet).width);
-    const width = Math.ceil(MARK_MARGIN + 8 + textWidth + 2);
+    const width = Math.ceil(MARK_MARGIN + 8 + textWidth + HALO_WIDTH);
     const originX = side === 'right' ? MARK_MARGIN : width - MARK_MARGIN;
     image.width = Math.ceil(width * pixelRatio);
     image.height = Math.ceil(2 * MARK_HALF_HEIGHT * pixelRatio);
@@ -470,19 +476,45 @@ function markFor(summit: Summit, side: Side, ink: Colour, pixelRatio: number): M
     draw.font = MARK_FONT;
     draw.textBaseline = 'middle';
     draw.textAlign = side === 'right' ? 'left' : 'right';
+    draw.lineJoin = 'round';
+    const [cx, cy] = [originX, MARK_HALF_HEIGHT];
+    const textX = side === 'right' ? cx + 8 : cx - 8;
+    const cross = (c: CanvasRenderingContext2D) => {
+      c.beginPath();
+      c.moveTo(cx - 3, cy);
+      c.lineTo(cx + 3, cy);
+      c.moveTo(cx, cy - 3);
+      c.lineTo(cx, cy + 3);
+      c.stroke();
+    };
+
+    // First the halo, drawn whole on a canvas of its own and laid down at once, so that it is
+    // no stronger where its parts overlap...
+    const halo = document.createElement('canvas');
+    [halo.width, halo.height] = [image.width, image.height];
+    const under = halo.getContext('2d')!;
+    under.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    under.font = MARK_FONT;
+    under.textBaseline = 'middle';
+    under.textAlign = draw.textAlign;
+    under.lineJoin = 'round';
+    under.strokeStyle = css(paper);
+    under.lineWidth = HALO_WIDTH + 1;
+    cross(under);
+    under.lineWidth = HALO_WIDTH;
+    under.strokeText(name, textX, cy - 6.5);
+    under.strokeText(feet, textX, cy + 7.5);
+    draw.globalAlpha = MARK_HALO;
+    draw.drawImage(halo, 0, 0, width, 2 * MARK_HALF_HEIGHT);
+
+    // ...then the mark itself.
+    draw.globalAlpha = MARK_INK;
     draw.strokeStyle = draw.fillStyle = css(ink);
     draw.lineWidth = 1;
-    const [cx, cy] = [originX, MARK_HALF_HEIGHT];
-    draw.beginPath();
-    draw.moveTo(cx - 3, cy);
-    draw.lineTo(cx + 3, cy);
-    draw.moveTo(cx, cy - 3);
-    draw.lineTo(cx, cy + 3);
-    draw.stroke();
-    const textX = side === 'right' ? cx + 8 : cx - 8;
-    draw.fillText(name, textX, cy - 6);
+    cross(draw);
+    draw.fillText(name, textX, cy - 6.5);
     draw.fillStyle = css(ink, 0.7);
-    draw.fillText(feet, textX, cy + 7);
+    draw.fillText(feet, textX, cy + 7.5);
     mark = { image, width, originX };
     marks.set(`${summit.name} ${side}`, mark);
   }
