@@ -44,6 +44,7 @@ import { type Scene, draw } from './render';
 import { type GlobeLayer, PHOTOS, drawGlobe } from './globe';
 import { createBackdrop } from './backdrop';
 import { drawSummits, mapViewAt } from './terrain';
+import { inMinutes, onEarth } from './coordinates';
 import { type View as Mode, type Colour, COLOURS_RED, PLATES, blendTowards, copyPlate, css, mix, sunColour } from './plates';
 import { type View, makeFrame, reach, mirrorThrough } from './view';
 import {
@@ -584,6 +585,7 @@ function render(): void {
   const planning = { circle: { x: view.cx, y: view.cy, radius: SPHERE_SIZE * size * 1.25 }, boxes: textBoxes };
   const avoid = { circle: { x: view.cx, y: view.cy, radius: drawing * 1.25 }, boxes: textBoxes };
   const map = mapViewAt(time, width, height, frame, planning);
+  showWhere(stage.wide ? inMinutes(...onEarth(map.x, map.y)) : null, time);
   const evening = skyAt(sky.clock);
   lastMap = { map, frame, planning, avoid };
   mapShow = backdrop
@@ -611,6 +613,20 @@ function render(): void {
 
   if (scene.fade > 0) draw(ctx, scene, size);
   if (globe.show > 0) drawGlobe(ctx, view, scene.plate, globe, Math.max(2.4, Math.min(3.8, size * 0.004)), light);
+}
+
+// The legend's coordinates. On a wide screen they follow the middle of the view as it flies -
+// read out once a second, as a hiker's GPS does, so that the last figures tick over steadily
+// rather than flicker; on a phone they stay where the page wrote them, the middle of the map.
+const where = document.querySelector<HTMLElement>('.legend .where');
+const whereAtFirst = where?.textContent ?? '';
+let whereShownAt = -Infinity;
+function showWhere(text: string | null, time: number): void {
+  if (!where) return;
+  const shown = text ?? whereAtFirst;
+  if (where.textContent === shown || (text && time - whereShownAt < 1)) return;
+  where.textContent = shown;
+  whereShownAt = time;
 }
 
 /** Hand the plate's colours to the page around the canvas (the text and printer's marks). */
