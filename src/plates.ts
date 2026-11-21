@@ -63,10 +63,17 @@ export const COLOURS_RED: Plate = {
 
 // A faint twilight blue in the paper. Every plate's three darker inks lean a touch towards the
 // deep blue of dusk - by a few levels of blue, so that they still read as greys, each with its
-// own faint tint - while the lightest ink, the text's, is left as it is.
+// own faint tint - while the lightest ink, the text's, is left as it is. And so that the warm
+// and green plates share in it too, rather than just losing their warmth, each of those inks is
+// then made at least a little bluer than a neutral grey (COOL, in levels of blue). The cool
+// sphere's plate is past that already, and stays the bluest.
 const TWILIGHT: Colour[] = [[0, 0, 2], [-1, 0, 3], [-1, 0, 3], [0, 0, 0]];
+const COOL = [3, 5, 4];
 for (const plate of [...Object.values(PLATES), COLOURS_RED]) {
-  plate.inks.forEach((ink, i) => ink.forEach((value, j) => (ink[j] = Math.max(0, value + TWILIGHT[i][j]))));
+  plate.inks.forEach((ink, i) => {
+    ink.forEach((value, j) => (ink[j] = Math.max(0, value + TWILIGHT[i][j])));
+    if (i < COOL.length) ink[2] = Math.max(ink[2], Math.round((ink[0] + ink[1]) / 2 + COOL[i]));
+  });
 }
 
 export const copyPlate = (plate: Plate): Plate => ({
