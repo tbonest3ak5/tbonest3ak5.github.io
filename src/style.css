@@ -358,7 +358,7 @@ body[data-chapter='photos'] #chapters button::after {
 
 /* The arrow under the index of views (on a wide screen; on a phone the scenes are swiped across).
    It drifts gently up and down, and turns over to point back up from the photographs. The index
-   is four lines of 22.5px (6px above and below each 10.5px line), under the scene word. */
+   is five lines of 22.5px (6px above and below each 10.5px line), under the scene word. */
 #turn {
   display: none;
 }
@@ -367,7 +367,7 @@ body[data-chapter='photos'] #chapters button::after {
   display: block;
   position: fixed;
   right: calc(var(--edge) - 4px);
-  top: calc(var(--edge) + 34px + 4 * 22.5px + 14px);
+  top: calc(var(--edge) + 34px + 5 * 22.5px + 14px);
   padding: 4px;
   border: 0;
   background: none;

@@ -16,7 +16,7 @@ export interface Plate {
   hint?: Colour; // a second ink, for one of the colouring's four tints (the accent, if none is given)
 }
 
-export type View = 'planar' | 'sphere' | 'dual' | 'colours' | 'globe';
+export type View = 'planar' | 'sphere' | 'dual' | 'colours' | 'tree' | 'globe';
 
 export const PLATES: Record<View, Plate> = {
   // Cool greys, with a printer's blue.
@@ -44,6 +44,12 @@ export const PLATES: Record<View, Plate> = {
     line: [230, 237, 229],
     accent: [62, 166, 70],
     hint: [82, 168, 140],
+  },
+  // Slate greys, with a lantern gold (the minimum spanning tree is picked out in it).
+  tree: {
+    inks: [[11, 11, 12], [31, 31, 34], [82, 81, 86], [210, 207, 204]],
+    line: [235, 233, 230],
+    accent: [244, 200, 90],
   },
   // For the photographs: night greys, with the warm light of the sun (the pins themselves take
   // the colour of the light where they stand - see globe.ts).

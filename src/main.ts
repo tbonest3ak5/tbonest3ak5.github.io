@@ -3,7 +3,7 @@
 // The page has two scenes, and scrolling (or swiping, or the arrow keys) moves between them:
 // the graph, and the globe of photographs. Both live on the same ball.
 //
-// The graph is shown four ways, named by the labels in the corner, and one cycle visits them
+// The graph is shown five ways, named by the labels in the corner, and one cycle visits them
 // all, returning to the plain spinning sphere in between:
 //
 //   sphere       the graph sits on a slowly turning sphere
@@ -22,6 +22,12 @@
 //   toColours    the faces fade into four colours, no two neighbours alike
 //   colours      the colouring holds
 //   fromColours  the colours fade away
+//
+//   toTree       the minimum spanning tree is found, its edges taken shortest first by their
+//                length on the sphere: each one that joins two pieces lights up, from its middle
+//                out, and each one that would close a loop steps back
+//   tree         the tree holds
+//   fromTree     the tree fades away, and the rest of the graph comes back
 //
 // The globe:
 //
@@ -43,6 +49,7 @@ import { type Layout, layOut } from './layout';
 import { type Scene, draw } from './render';
 import { type GlobeLayer, PHOTOS, drawGlobe } from './globe';
 import { createBackdrop } from './backdrop';
+import { spanningTree } from './tree';
 import { drawSummits, mapViewAt } from './terrain';
 import { inMinutes, onEarth } from './coordinates';
 import { type View as Mode, type Colour, COLOURS_RED, PLATES, blendTowards, copyPlate, css, mix, sunColour } from './plates';
@@ -55,6 +62,7 @@ import {
 type Phase =
   | 'sphere' | 'choose' | 'unfold' | 'planar' | 'fold'
   | 'toDual' | 'dual' | 'fromDual' | 'toColours' | 'colours' | 'fromColours'
+  | 'toTree' | 'tree' | 'fromTree'
   | 'toGlobe' | 'globe' | 'fromGlobe';
 type Chapter = 'graph' | 'photos';
 
@@ -62,11 +70,13 @@ const CYCLE: Phase[] = [
   'sphere', 'choose', 'unfold', 'planar', 'fold',
   'sphere', 'toDual', 'dual', 'fromDual',
   'sphere', 'toColours', 'colours', 'fromColours',
+  'sphere', 'toTree', 'tree', 'fromTree',
 ];
 const SECONDS: Record<Phase, number> = {
   sphere: 6, choose: 2.8, unfold: 3.8, planar: 7, fold: 3.4,
   toDual: 3.2, dual: 7, fromDual: 3.2,
   toColours: 3, colours: 7, fromColours: 2.6,
+  toTree: 7, tree: 6, fromTree: 2.6,
   toGlobe: 2.8, globe: Infinity, fromGlobe: 2.2,
 };
 /** Which view each phase belongs to: it lights that label and sets the plate. */
@@ -74,6 +84,7 @@ const MODE: Record<Phase, Mode> = {
   sphere: 'sphere', choose: 'sphere', unfold: 'planar', planar: 'planar', fold: 'sphere',
   toDual: 'dual', dual: 'dual', fromDual: 'sphere',
   toColours: 'colours', colours: 'colours', fromColours: 'sphere',
+  toTree: 'tree', tree: 'tree', fromTree: 'sphere',
   toGlobe: 'globe', globe: 'globe', fromGlobe: 'sphere',
 };
 
@@ -98,6 +109,9 @@ const BACKGROUND_BUDGET = 2; // milliseconds a frame that work done ahead of tim
 // to the back. SPREAD is how long the sweep takes to get there, compared with how long it takes
 // to pass over any one place.
 const SPREAD = 1;
+// The spanning tree's edges are taken over this much of the phase that finds it (the rest is
+// for the last of them to light up).
+const TREE_TAKING = 0.82;
 
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d')!;
@@ -119,8 +133,11 @@ const scene: Scene = {
   highlight: 0,
   dual: null,
   colours: null,
+  tree: null,
   fade: 1,
 };
+// The spanning tree's edges, shortest first (the order they are taken in), while it shows.
+let treeOrder: number[] = [];
 const globe: GlobeLayer = { show: 0, rise: new Float32Array(PHOTOS.length), frame: IDENTITY, previews: [] };
 // Behind the photographs, the map is lit by a sun that rises and sets on a loop (see
 // backdrop.ts). The loop is a day with most of its time at either end of it, where the colour
@@ -253,6 +270,7 @@ function enter(next: Phase): void {
     scene.highlight = 0;
     scene.dual = null;
     scene.colours = null;
+    scene.tree = null;
     if (ahead?.version !== graphVersion) job = prepareDual();
   } else if (phase === 'choose') {
     chooseEdge();
@@ -286,6 +304,15 @@ function enter(next: Phase): void {
     scene.colours = { faces, colour: fourColour(graph, faces), show: new Float32Array(faces.list.length) };
   } else if (phase === 'colours') {
     scene.colours!.show.fill(1);
+  } else if (phase === 'toTree') {
+    const { order, kept } = spanningTree(graph);
+    treeOrder = order;
+    scene.tree = { kept, lit: new Float32Array(graph.edges.length), dim: new Float32Array(graph.edges.length), strength: 1 };
+  } else if (phase === 'tree') {
+    for (const e of treeOrder) {
+      scene.tree!.lit[e] = scene.tree!.kept[e] ? 1 : 0;
+      scene.tree!.dim[e] = scene.tree!.kept[e] ? 0 : 1;
+    }
   } else if (phase === 'toGlobe') {
     // The globe's north is wherever the axis the ball turns about comes out of it now, so that
     // it carries on turning just as it was - but now about its own axis, like a globe on a desk.
@@ -474,6 +501,22 @@ function update(dt: number): void {
       const passed = ease(sweep(face.centre, t));
       colours.show[f] = phase === 'toColours' ? passed : 1 - passed;
     });
+  }
+
+  const { tree } = scene;
+  if (tree && phase === 'toTree') {
+    // The edges are taken one after another, shortest first, through most of the phase; each
+    // takes a moment to light up (from its middle out), or to step back.
+    treeOrder.forEach((e, k) => {
+      const turn = (k / treeOrder.length) * TREE_TAKING;
+      const done = ease(clamp01((t - turn) / (1 - TREE_TAKING)));
+      tree.lit[e] = tree.kept[e] ? done : 0;
+      tree.dim[e] = tree.kept[e] ? 0 : done;
+    });
+  }
+  if (tree && phase === 'fromTree') {
+    tree.strength = 1 - ease(t);
+    for (const e of treeOrder) tree.dim[e] = tree.kept[e] ? 0 : tree.strength;
   }
 
   // Edges that were switched on or off grow in or shrink away. An edge glows while it is

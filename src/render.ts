@@ -6,9 +6,9 @@
 // sphere, a straight line in the plane, and something in between along the way.
 //
 // Things are drawn in two layers: first whatever faces away from us (the far side of the
-// sphere, seen through it), then whatever faces us. On the closed sphere two more things can
-// be drawn: a colouring of the faces, which goes between the layers, and the dual graph, which
-// goes on top. Everything takes its colours from the current plate (see plates.ts).
+// sphere, seen through it), then whatever faces us. On the closed sphere three more things can
+// be drawn: a colouring of the faces, which goes between the layers, the dual graph, which goes
+// on top, and a spanning tree, picked out along the graph's own edges. Everything takes its colours from the current plate (see plates.ts).
 
 import type { Graph } from './graph';
 import type { Faces } from './faces';
@@ -28,6 +28,7 @@ export interface Scene {
   highlight: number; // 0..1: strength of the highlight
   dual: DualLayer | null;
   colours: ColourLayer | null;
+  tree: TreeLayer | null;
   fade: number; // 0..1: the whole drawing fades out while the ball is a globe
 }
 
@@ -57,6 +58,14 @@ export interface ColourLayer {
   faces: Faces;
   colour: number[]; // colour[f]: which of the four colours face f has
   show: Float32Array; // per face, 0..1: how far its colour has faded in
+}
+
+/** A spanning tree: its edges are lit in the accent, from the middle out, and the rest step back. */
+export interface TreeLayer {
+  kept: boolean[]; // kept[e]: edge e is in the tree
+  lit: Float32Array; // per edge, 0..1: how much of a tree edge is lit
+  dim: Float32Array; // per edge, 0..1: how far an edge left out of the tree has stepped back
+  strength: number; // 0..1: the whole tree fades with this
 }
 
 /** A vertex of the graph, ready to be drawn. */
@@ -117,7 +126,7 @@ function glowLine(ctx: CanvasRenderingContext2D, path: Path2D, colour: Colour, s
 }
 
 export function draw(ctx: CanvasRenderingContext2D, scene: Scene, viewportSize: number): void {
-  const { graph, view, pulls, dual, colours, plate } = scene;
+  const { graph, view, pulls, dual, colours, tree, plate } = scene;
   const unfold = view.unfold;
 
   // Where each point sits in the planar drawing right now (one may be sliding).
@@ -141,7 +150,8 @@ export function draw(ctx: CanvasRenderingContext2D, scene: Scene, viewportSize: 
   const strength = (facing: number) => lerp(nearness(facing), 1, unfold);
 
   // The graph steps back behind its dual. Over coloured faces it becomes a fine, muted keyline.
-  const edgeInk = graph.edges.map((_, e) => (dual ? lerp(1, GHOST, dual.grow[e]) : 1));
+  // So do the edges left out of a spanning tree.
+  const edgeInk = graph.edges.map((_, e) => (dual ? lerp(1, GHOST, dual.grow[e]) : 1) * (tree ? lerp(1, GHOST, tree.dim[e]) : 1));
   const edgeKey = graph.edges.map((_, e) => {
     if (!colours) return 0;
     const [s, t] = graph.trianglesAt[e].map((triangle) => colours.faces.of[triangle]);
@@ -154,6 +164,7 @@ export function draw(ctx: CanvasRenderingContext2D, scene: Scene, viewportSize: 
     keylines: levels(),
     chosen: new Path2D(),
     glows: [] as { path: Path2D; strength: number }[], // edges that changed a moment ago
+    tree: new Path2D(), // the lit part of the spanning tree
     vertices: [] as Vertex[],
   });
   const layers = [newLayer(), newLayer()]; // facing away from us, facing us
@@ -165,6 +176,7 @@ export function draw(ctx: CanvasRenderingContext2D, scene: Scene, viewportSize: 
   let key = 0;
   let isChosen = false;
   let glow: Path2D[] | null = null; // one path for each layer
+  let treeOnly = false; // tracing the lit part of a tree edge, which goes in the tree's path alone
 
   // Trace an edge from a to b (each given as sphere point, plane point and screen spot),
   // halving it until every piece is short and looks straight on screen.
@@ -182,6 +194,11 @@ export function draw(ctx: CanvasRenderingContext2D, scene: Scene, viewportSize: 
     }
     const layer = layerOf(sm.facing);
     const front = layer === layers[1];
+    if (treeOnly) {
+      layer.tree.moveTo(sa.x, sa.y);
+      layer.tree.lineTo(sb.x, sb.y);
+      return;
+    }
     const lineStrength = strength(sm.facing) * ink;
     const keyed = front ? key : 0; // round the back there is no colour to sit on
     const paths = [layer.lines[levelOf(lineStrength * (1 - keyed))], layer.keylines[levelOf(lineStrength * keyed)]];
@@ -213,6 +230,18 @@ export function draw(ctx: CanvasRenderingContext2D, scene: Scene, viewportSize: 
       });
     }
     trace(a, fa, spot(a, fa), b, fb, spot(b, fb), 0);
+
+    // An edge of a spanning tree is lit from its middle out.
+    const lit = tree?.kept[e] ? tree.lit[e] : 0;
+    if (lit > 0.005 && grown >= 1) {
+      const [u0, u1] = [0.5 - lit / 2, 0.5 + lit / 2];
+      const [p0, p1] = [slerp(a, b, u0), slerp(a, b, u1)];
+      const f0: Vec2 = [lerp(fa[0], fb[0], u0), lerp(fa[1], fb[1], u0)];
+      const f1: Vec2 = [lerp(fa[0], fb[0], u1), lerp(fa[1], fb[1], u1)];
+      treeOnly = true;
+      trace(p0, f0, spot(p0, f0), p1, f1, spot(p1, f1), 0);
+      treeOnly = false;
+    }
   });
 
   graph.points.forEach((p, v) => {
@@ -266,6 +295,8 @@ export function draw(ctx: CanvasRenderingContext2D, scene: Scene, viewportSize: 
     // Accents glow, as if lit from behind.
     for (const { path, strength } of layer.glows) glowLine(ctx, path, plate.accent, strength, 1.5 + 0.9 * strength);
     if (scene.highlight > 0) glowLine(ctx, layer.chosen, plate.accent, scene.highlight, 1.5 + 2 * scene.highlight);
+    // The spanning tree, in the accent: fainter round the back, as everything is.
+    if (tree && tree.strength > 0) glowLine(ctx, layer.tree, plate.accent, tree.strength * (front ? 1 : 0.3), 2.2);
 
     layer.vertices.sort((a, b) => a.at.facing - b.at.facing).forEach((vertex) => drawVertex(vertex, front));
   };
