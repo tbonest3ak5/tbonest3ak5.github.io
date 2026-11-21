@@ -682,26 +682,29 @@ window.addEventListener(
   { passive: false },
 );
 
-let touchStart = 0;
-let touchOnPanel = false; // a swipe that starts on a scrolling text panel scrolls it instead
+// On a touch screen, swiping up and down is for reading (the text panel scrolls, if it needs to),
+// so the scenes are changed by swiping across instead: right to left for the photographs, as if
+// turning to the next page, and back again for the graphs.
+let touchStart: [number, number] = [0, 0];
 window.addEventListener('touchstart', (event) => {
-  touchStart = event.touches[0].clientY;
-  touchOnPanel = onScrollingPanel(event);
+  touchStart = [event.touches[0].clientX, event.touches[0].clientY];
 }, { passive: true });
 window.addEventListener('touchend', (event) => {
-  if (touchOnPanel) return;
-  const moved = touchStart - event.changedTouches[0].clientY;
-  if (Math.abs(moved) > 50) goTo(moved > 0 ? 'photos' : 'graph');
+  const across = event.changedTouches[0].clientX - touchStart[0];
+  const down = event.changedTouches[0].clientY - touchStart[1];
+  if (Math.abs(across) > 50 && Math.abs(across) > 2 * Math.abs(down)) goTo(across < 0 ? 'photos' : 'graph');
 });
 
 window.addEventListener('keydown', (event) => {
-  if (['ArrowDown', 'PageDown'].includes(event.key)) goTo('photos');
-  if (['ArrowUp', 'PageUp'].includes(event.key)) goTo('graph');
+  if (['ArrowDown', 'PageDown', 'ArrowRight'].includes(event.key)) goTo('photos');
+  if (['ArrowUp', 'PageUp', 'ArrowLeft'].includes(event.key)) goTo('graph');
 });
 
 // The scene word: pressing it moves to the other scene.
 const sceneButton = document.querySelector<HTMLButtonElement>('#chapters button');
 sceneButton?.addEventListener('click', () => goTo(chapter === 'graph' ? 'photos' : 'graph'));
+// ...and so does the arrow under the index of views.
+document.querySelector('#turn')?.addEventListener('click', () => goTo(chapter === 'graph' ? 'photos' : 'graph'));
 
 // --- In development, the state can be poked at from the browser console --------------------------
 // debug.advance(2) runs the animation forward two seconds; debug.to('planar') runs it to the next

@@ -64,7 +64,12 @@
       <section class="panel">
         <div class="panel-body">
         <h1>Ethan Huang</h1>
-        <p class="lede">I'm interested in operations research and industrials. I like travelling and skiing.</p>
+        <p class="lede">I'm interested in software for operations research, industrials and robotics. I like to travel and ski.</p>
+        <p class="contact">
+          <a href="mailto:ethan.huang@uwaterloo.ca">ethan.huang@uwaterloo.ca</a>
+          <a href="https://www.linkedin.com/in/ethan-huang-uw/" target="_blank" rel="noopener noreferrer">LinkedIn</a>
+          <a href="https://github.com/tbonest3ak5" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </p>
 
         <!-- Each company's mark is printed in the page's own ink (currentColor), so the five sit
              together and follow the plate as it changes; pointing at a row brings back the
@@ -288,10 +293,11 @@
       <button aria-pressed="false" title="Graphs and photographs"><span class="photo">Photo</span><span class="graphs">graphs</span></button>
     </nav>
 
-    <!-- A printer's mark: a colour bar of the current inks. -->
-    <div class="marks" aria-hidden="true">
-      <div class="colour-bar"><i></i><i></i><i></i><i></i><i></i></div>
-    </div>
+    <!-- A hairline arrow under the index of views, saying there is more: down to the photographs,
+         and once there, back up to the graphs. Pressing it does the same as scrolling. -->
+    <button id="turn" aria-label="Switch between the graphs and the photographs">
+      <svg viewBox="0 0 16 32" aria-hidden="true"><path d="M8 1V30.5M1.5 24L8 30.5L14.5 24" /></svg>
+    </button>
 
     <!-- The legend of the map behind everything, as a printed map would have one. -->
     <p class="legend">

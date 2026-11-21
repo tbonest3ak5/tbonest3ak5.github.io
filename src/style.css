@@ -40,7 +40,7 @@ body {
   left: var(--edge);
   right: var(--edge);
   top: 35dvh; /* below the ball */
-  bottom: calc(var(--edge) + 76px); /* clear of the map's legend, five lines tall on a phone */
+  bottom: var(--edge); /* (on a phone the map's legend is at the end of the text - see fit.ts) */
   overflow: hidden;
   font: 400 14px/1.5 var(--mono);
 }
@@ -200,6 +200,39 @@ h1 {
   color: var(--line);
 }
 
+/* Where to find me: one quiet line of links under the introduction. */
+.contact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 0;
+  margin: calc(-1 * clamp(16px, 3vh, 28px) + 8px) 0 clamp(16px, 3vh, 28px); /* tucked up under the lede */
+  font-size: 12px;
+}
+
+.contact a {
+  color: inherit;
+  opacity: 0.6;
+  text-decoration: underline 1px transparent;
+  text-underline-offset: 4px;
+  outline: none;
+  transition:
+    opacity 0.35s ease,
+    text-decoration-color 0.35s ease;
+}
+
+.contact a + a::before {
+  content: '·';
+  display: inline-block;
+  margin: 0 10px;
+  opacity: 0.6;
+}
+
+.contact a:hover,
+.contact a:focus-visible {
+  opacity: 1;
+  text-decoration-color: var(--accent);
+}
+
 /* --- The index of views ---------------------------------------------------------------------- */
 
 #modes {
@@ -265,7 +298,7 @@ body:not([data-chapter='graph']) #modes {
   border: 0;
   background: none;
   color: inherit;
-  font: 500 12px/1 var(--mono);
+  font: 500 13.5px/1 var(--mono);
   letter-spacing: 0.22em;
   text-transform: uppercase;
   cursor: pointer;
@@ -323,19 +356,79 @@ body[data-chapter='photos'] #chapters button::after {
   margin-right: 12px;
 }
 
-/* --- Printer's marks ------------------------------------------------------------------------- */
-
-.marks {
-  pointer-events: none;
-  user-select: none;
+/* The arrow under the index of views (on a wide screen; on a phone the scenes are swiped across).
+   It drifts gently up and down, and turns over to point back up from the photographs. The index
+   is four lines of 22.5px (6px above and below each 10.5px line), under the scene word. */
+#turn {
+  display: none;
 }
+
+.wide #turn {
+  display: block;
+  position: fixed;
+  right: calc(var(--edge) - 4px);
+  top: calc(var(--edge) + 34px + 4 * 22.5px + 14px);
+  padding: 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+  outline: none;
+  transition:
+    opacity 0.35s ease,
+    top 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+/* In the photo scene the index is put away, so the arrow comes up to sit under the word. */
+body.wide[data-chapter='photos'] #turn {
+  top: calc(var(--edge) + 38px);
+}
+
+.wide #turn:hover,
+.wide #turn:focus-visible {
+  opacity: 1;
+}
+
+#turn svg {
+  display: block;
+  width: 16px;
+  height: 32px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  animation: drift 2.8s ease-in-out infinite;
+  transition: rotate 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+body[data-chapter='photos'] #turn svg {
+  rotate: 180deg;
+}
+
+@keyframes drift {
+  0%,
+  100% {
+    translate: 0 -2px;
+  }
+  50% {
+    translate: 0 3px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #turn svg {
+    animation: none;
+  }
+}
+
+/* --- The map's legend ------------------------------------------------------------------------ */
 
 /* The map's legend: where it is, and where its heights come from. */
 .legend {
   position: fixed;
   bottom: var(--edge);
   left: var(--edge);
-  right: calc(var(--edge) + 72px); /* (clear of the colour bar) */
+  right: var(--edge);
   margin: 0;
   font: 500 9px/1.45 var(--mono);
   letter-spacing: 0.12em;
@@ -343,26 +436,13 @@ body[data-chapter='photos'] #chapters button::after {
   opacity: 0.38;
 }
 
-/* A strip of the current inks, darkest to lightest, then the accent. */
-.colour-bar {
-  position: fixed;
+/* On a wide screen the legend goes to the bottom right, under the pictures it belongs to, which
+   leaves the whole height of the left side to the text. */
+.wide .legend {
+  left: auto;
   right: var(--edge);
-  bottom: var(--edge);
-  display: flex;
-  outline: 1px solid color-mix(in srgb, var(--line) 30%, transparent);
-  outline-offset: 2px;
+  text-align: right;
 }
-
-.colour-bar i {
-  width: 10px;
-  height: 10px;
-}
-
-.colour-bar i:nth-child(1) { background: var(--ink0); }
-.colour-bar i:nth-child(2) { background: var(--ink1); }
-.colour-bar i:nth-child(3) { background: var(--ink2); }
-.colour-bar i:nth-child(4) { background: var(--ink3); }
-.colour-bar i:nth-child(5) { background: var(--accent); }
 
 /* A date stays on one line, even when the line before it wraps. */
 .when {
@@ -379,11 +459,11 @@ body:not(.wide) .entries a {
 }
 
 /* On a wide screen there is room to set the experience a size larger. The panel is centred in
-   the space above the map's legend at the bottom, so it can grow without running into it. */
+   the whole height of the page (the map's legend is over on the right), so it can grow. */
 .wide .panel {
   top: var(--edge);
-  bottom: calc(var(--edge) + 40px);
-  width: min(34vw, 460px);
+  bottom: var(--edge);
+  width: min(40vw, 520px); /* wide enough for the degree to sit on one line */
   display: flex;
   flex-direction: column;
   justify-content: safe center; /* (if the contents are scaled down to fit, from the top) */
@@ -412,6 +492,14 @@ body:not(.wide) .entries a {
 .wide .job b {
   margin-bottom: 2px;
   font-size: 15.5px;
+}
+
+.wide .lede {
+  max-width: none; /* the full width of the panel: two lines */
+}
+
+.wide .contact {
+  font-size: 13px;
 }
 
 /* ...unless the screen is short, when the smaller sizes are used after all. */
@@ -445,6 +533,15 @@ body:not(.wide) .entries a {
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
+  /* Faded at the top and bottom wherever there is more to scroll to (fit.ts sets how far). */
+  --fade-top: 0px;
+  --fade-bottom: 0px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
+}
+
+.panel.scrolls::-webkit-scrollbar {
+  display: none;
 }
 
 /* On a phone the index of views shows only the view on now, on one line, to leave the top of
@@ -458,7 +555,15 @@ body:not(.wide) h1 {
 }
 
 body:not(.wide) .lede {
+  max-width: none; /* the full width of the screen */
   font-size: 13px;
+}
+
+/* On a phone the map's legend comes at the end of the text, and scrolls with it (fit.ts moves it
+   there), rather than taking a strip of the screen to itself. */
+.panel .legend {
+  position: static;
+  margin-top: 20px;
 }
 
 body:not(.wide) .mark {
