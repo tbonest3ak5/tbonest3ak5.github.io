@@ -19,6 +19,8 @@ import { type Vec2, type Vec3, type Mat3, cross, normalize } from './vec';
 const CAMERA = 7; // distance of the camera from the origin, in sphere radii
 
 /** Radius of the sphere's outline on screen, in sphere radii (perspective makes it a little over 1). */
+/** How much larger than view.scale the sphere is drawn at its nearest point, in the middle. */
+export const CENTRE_ZOOM = CAMERA / (CAMERA - 1);
 export const SPHERE_OUTLINE = CAMERA / Math.sqrt(CAMERA * CAMERA - 1);
 
 /** Where the sphere opens, and the two axes of the plane it flattens into. */

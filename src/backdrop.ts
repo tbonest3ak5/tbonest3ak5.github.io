@@ -81,10 +81,10 @@ const EARTH_DAY = 'earth/day.jpg';
 const EARTH_NIGHT_WATER = 'earth/night-water.png';
 const EARTH_PHOTO_WIDTH = 2048;
 // Zoomed in to the map, North America is drawn from a much sharper picture: a piece of the same
-// Blue Marble (August 2004) at its full size, from 170 to 40 degrees west and from 5 to 85
-// degrees north, 4096 x 2048 pixels (as large as every graphics card takes).
+// Blue Marble (August 2004) at very nearly its full size, from 132 to 58 degrees west and from 22
+// to 62 degrees north, 4096 x 2048 pixels (as large as every graphics card takes).
 const EARTH_DETAIL = 'earth/america.jpg';
-const DETAIL = { west: -170, east: -40, south: 5, north: 85, width: 4096 };
+const DETAIL = { west: -132, east: -58, south: 22, north: 62, width: 4096 };
 
 const DOT_PITCH = 5; // CSS pixels between neighbouring halftone dots
 

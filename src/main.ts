@@ -57,14 +57,14 @@ import { dualEdge } from './dual';
 import { fourColour } from './colouring';
 import { type Layout, layOut } from './layout';
 import { type Scene, draw } from './render';
-import { type GlobeLayer, MAP_PREVIEW, PHOTOS, drawGlobe, facingRegion, globeLayer, onGlobe, previewFit } from './globe';
+import { type GlobeLayer, LENS_BOUNDS, PHOTOS, drawGlobe, facingPlace, globeLayer } from './globe';
 import { type Window, createBackdrop } from './backdrop';
 import { openPhoto, photoOpen } from './lightbox';
 import { spanningTree } from './tree';
 import { drawSummits, mapViewAt } from './terrain';
 import { inMinutes, onEarth } from './coordinates';
 import { type View as Mode, type Colour, COLOURS_RED, PLATES, blendTowards, copyPlate, css, mix, sunColour } from './plates';
-import { type View, makeFrame, reach, mirrorThrough } from './view';
+import { type View, CENTRE_ZOOM, SPHERE_OUTLINE, makeFrame, reach, mirrorThrough } from './view';
 import {
   type Vec2, type Vec3, type Mat3,
   add, angle, axisAngle, cross, normalize, rotation, multiply, transform, transpose, lerp, clamp01, smoothstep, ease, IDENTITY,
@@ -159,6 +159,20 @@ const globe: GlobeLayer = globeLayer(PHOTOS.length, IDENTITY);
 // Which pins are up (per photo, 0..1): every one on the globe, the region's on its map.
 const pinned = new Float32Array(PHOTOS.length).fill(1);
 const PIN_SECONDS = 0.45; // for a pin to rise or sink as the globe and the map trade places
+const LENS_REACH = (11 * Math.PI) / 180; // how far the map's lens sees from its middle to its rim, over the ground
+let lensWindow: Window | null = null; // the lens as last drawn
+let lensScale = 1; // CSS pixels to a radian of ground in the middle of it
+// Dragging the map: the press that is doing it, and how fast the map glides on once let go (degrees a second).
+let drag: { id: number; x: number; y: number; at: number; moved: number } | null = null;
+let dragged = false; // whether the press under way (or just over) has dragged the map: then it is not a click
+const glide = { lon: 0, lat: 0 };
+
+/** Move the middle of the lens by some degrees, as far as it may go. */
+function moveLens(lon: number, lat: number): void {
+  const bounds = LENS_BOUNDS[globe.region];
+  globe.lens.lon = Math.min(bounds.east, Math.max(bounds.west, globe.lens.lon + lon));
+  globe.lens.lat = Math.min(bounds.north, Math.max(bounds.south, globe.lens.lat + lat));
+}
 const ZOOM_SECONDS = 1.15; // for the globe to zoom into the map, or back out
 const GROW_SECONDS = 0.18; // for a preview to grow when hovered over, or shrink back
 let zooming = 0; // 0..1: how far it has zoomed in, before easing (globe.map is this, eased)
@@ -414,8 +428,8 @@ function move(by: -1 | 1): void {
   if (at >= 0 && at < CHAPTERS.length) goTo(CHAPTERS[at]);
 }
 
-/** Where the ball turns to for the map: its region facing us, north up. */
-const facingMap = (): Mat3 => multiply(facingRegion(globe.region), transpose(globe.frame));
+/** Where the ball turns to for the map: the place in the middle of the lens facing us, north up. */
+const facingMap = (): Mat3 => multiply(facingPlace(globe.lens.lat, globe.lens.lon), transpose(globe.frame));
 
 /** The globe's orientation a fraction t of the way through turning into the map. */
 function mapTurning(t: number): Mat3 {
@@ -540,7 +554,14 @@ function update(dt: number): void {
   } else if (phase === 'toMap') {
     view.rot = mapTurning(t);
   } else if (phase === 'map') {
-    // The map holds still.
+    // The map goes where it is dragged, and glides on a little when let go.
+    if (!drag) {
+      moveLens(glide.lon * dt, glide.lat * dt);
+      const slowing = Math.exp(-dt * 5);
+      glide.lon *= slowing;
+      glide.lat *= slowing;
+    }
+    view.rot = facingMap();
   } else if (phase === 'fromMap') {
     spinning = Math.min(1, spinning + dt / SPIN_UP);
     upright.spun += SPIN_SPEED * ease(spinning) * dt;
@@ -714,7 +735,8 @@ function render(): void {
   view.scale = (lerp(SPHERE_SIZE, FLAT_SIZE, view.unfold) * size) / reach(view.unfold, rim);
   view.cx = stage.x + stage.w / 2;
   view.cy = stage.y + stage.h / 2;
-  const mapWindow = globe.map > 0 ? zoomIntoMap(stage, width, height, size) : null;
+  const mapWindow = globe.map > 0 ? zoomIntoMap(stage, width, height) : null;
+  lensWindow = mapWindow;
 
   // The light on the ball leans a little towards the pointer.
   const lean = pointer.strength * 1.4;
@@ -778,53 +800,29 @@ function render(): void {
 const pinRadius = (size: number): number => Math.max(2.4, Math.min(3.8, size * 0.004));
 
 /**
- * Zoom the view into the map, as far as globe.map says, and give the window it shows through.
- *
- * The map's plate fills the stage, short of the text around it. The zoom and the pan are what
- * fit the region's pins, as they lie once the globe has turned to face it, into the middle of
- * the plate, leaving its edges for their previews. The view zooms by equal steps in scale (so that it seems
- * to move in at an even pace), and the window opens from the ball's outline into the plate.
+ * Zoom the view into the map, as far as globe.map says, and give the window it shows through:
+ * a round lens, which is the ball's own outline grown to fill the stage (short of the text
+ * around it), while the globe inside grows faster, until the lens shows only LENS_REACH of
+ * ground from its middle to its rim. The view zooms by equal steps in scale, so that it seems
+ * to move in at an even pace.
  */
-function zoomIntoMap(stage: ReturnType<typeof stageFor>, width: number, height: number, size: number): Window {
+function zoomIntoMap(stage: ReturnType<typeof stageFor>, width: number, height: number): Window {
   const m = globe.map;
-  const plate = stage.wide
-    ? { left: stage.x + 24, right: width - 96, top: 72, bottom: height - 88 }
+  const room = stage.wide
+    ? { left: stage.x + 24, right: width - 96, top: 64, bottom: height - 104 }
     : { left: 16, right: width - 16, top: stage.y, bottom: stage.y + stage.h };
-  const plateWidth = plate.right - plate.left;
-  const plateHeight = plate.bottom - plate.top;
-
-  // The region's pins on the turned globe, at the globe's own size, from its middle.
-  const facing = multiply(facingMap(), globe.frame);
-  const flat = { ...view, rot: facing, cx: 0, cy: 0 };
-  const spots = PHOTOS.filter((photo) => photo.region === globe.region).map((photo) => {
-    const at = transform(facing, onGlobe(photo.lat, photo.lon));
-    const zoom = (flat.scale * 7) / (7 - at[2]); // (the camera stands 7 radii away: see view.ts)
-    return [at[0] * zoom, -at[1] * zoom];
-  });
-  const [minX, maxX] = [Math.min(...spots.map((p) => p[0])), Math.max(...spots.map((p) => p[0]))];
-  const [minY, maxY] = [Math.min(...spots.map((p) => p[1])), Math.max(...spots.map((p) => p[1]))];
-  // Room for the previews down each side and along the bottom and top (see layOutMap in
-  // globe.ts), and for their leaders: no pin comes under them.
-  const fit = previewFit(pinRadius(size));
-  const room = stage.wide ? [2 * (MAP_PREVIEW.width * fit + 44), 2 * (MAP_PREVIEW.height * fit + 30)] : [2 * 40, 2 * 30];
-  const zoom = Math.max(
-    1,
-    Math.min((plateWidth - room[0]) / Math.max(maxX - minX, 1), (plateHeight - room[1]) / Math.max(maxY - minY, 1)),
-  );
-  const centre = [(plate.left + plate.right) / 2, (plate.top + plate.bottom) / 2];
-  const start = [view.cx, view.cy];
-  const end = [centre[0] - ((minX + maxX) / 2) * zoom, centre[1] - ((minY + maxY) / 2) * zoom];
-  const radius = (view.scale * 7) / Math.sqrt(48); // the ball's outline, before zooming in
+  const centre = [(room.left + room.right) / 2, (room.top + room.bottom) / 2];
+  const lens = Math.min(room.right - room.left, room.bottom - room.top) / 2;
+  const outline = view.scale * SPHERE_OUTLINE; // the ball's outline, before zooming in
+  // (A point LENS_REACH from the middle is drawn this far out, in units of view.scale: see project in view.ts.)
+  const reach = (Math.sin(LENS_REACH) * 7) / (7 - Math.cos(LENS_REACH));
+  const zoom = Math.max(1, lens / (view.scale * reach));
+  const radius = lerp(outline, lens, m);
   view.scale *= zoom ** m;
-  view.cx = lerp(start[0], end[0], m);
-  view.cy = lerp(start[1], end[1], m);
-  return {
-    x: lerp(start[0], centre[0], m),
-    y: lerp(start[1], centre[1], m),
-    halfWidth: lerp(radius, plateWidth / 2, m),
-    halfHeight: lerp(radius, plateHeight / 2, m),
-    corner: lerp(radius, 2, m),
-  };
+  view.cx = lerp(view.cx, centre[0], m);
+  view.cy = lerp(view.cy, centre[1], m);
+  lensScale = view.scale * CENTRE_ZOOM;
+  return { x: view.cx, y: view.cy, halfWidth: radius, halfHeight: radius, corner: radius };
 }
 
 // The legend's coordinates. On a wide screen they follow the middle of the view as it flies -
@@ -877,7 +875,7 @@ window.addEventListener('pointermove', (event) => {
   if (event.pointerType === 'touch') return; // (a touch screen has no hovering: see the taps below)
   const over = previewAt(event.clientX, event.clientY);
   globe.hover = over ?? -1;
-  canvas.style.cursor = over === null ? '' : 'zoom-in';
+  canvas.style.cursor = over !== null ? 'zoom-in' : drag ? 'grabbing' : inLens(event.clientX, event.clientY) ? 'grab' : '';
 });
 
 /** The photograph whose preview is at a point of the page (the one drawn on top), if any. */
@@ -893,8 +891,48 @@ function previewAt(x: number, y: number): number | null {
 // Pressing a preview opens its photograph, large (see lightbox.ts). On a touch screen, where
 // there is no hovering to grow a preview first, the first tap grows it and the second opens it.
 let pressedBy = '';
-canvas.addEventListener('pointerdown', (event) => (pressedBy = event.pointerType));
+canvas.addEventListener('pointerdown', (event) => {
+  pressedBy = event.pointerType;
+  dragged = false;
+  // On the map, a press inside the lens takes hold of it.
+  if (!inLens(event.clientX, event.clientY)) return;
+  drag = { id: event.pointerId, x: event.clientX, y: event.clientY, at: event.timeStamp, moved: 0 };
+  glide.lon = glide.lat = 0;
+  canvas.setPointerCapture(event.pointerId);
+});
+canvas.addEventListener('pointermove', (event) => {
+  if (!drag || event.pointerId !== drag.id) return;
+  const [dx, dy] = [event.clientX - drag.x, event.clientY - drag.y];
+  drag.moved += Math.hypot(dx, dy);
+  if (drag.moved > 6) dragged = true; // (less than that is a click with an unsteady hand)
+  // The ground under the pointer stays under it: so many pixels are so many degrees.
+  const parallel = Math.cos((globe.lens.lat * Math.PI) / 180);
+  const lon = ((-dx / (lensScale * parallel)) * 180) / Math.PI;
+  const lat = ((dy / lensScale) * 180) / Math.PI;
+  moveLens(lon, lat);
+  // How fast it is going, for it to glide on at when let go (evened out over the last few moves).
+  const seconds = Math.max((event.timeStamp - drag.at) / 1000, 1 / 240);
+  glide.lon = lerp(glide.lon, lon / seconds, 0.5);
+  glide.lat = lerp(glide.lat, lat / seconds, 0.5);
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  drag.at = event.timeStamp;
+});
+const letGo = (event: PointerEvent) => {
+  if (!drag || event.pointerId !== drag.id) return;
+  if (event.timeStamp - drag.at > 80) glide.lon = glide.lat = 0; // (held still before letting go: no glide)
+  drag = null;
+};
+canvas.addEventListener('pointerup', letGo);
+canvas.addEventListener('pointercancel', letGo);
+
+/** Whether a point of the page is inside the map's lens, while the map is there to be dragged. */
+function inLens(x: number, y: number): boolean {
+  return phase === 'map' && lensWindow !== null && Math.hypot(x - lensWindow.x, y - lensWindow.y) < lensWindow.halfWidth;
+}
+
 canvas.addEventListener('click', (event) => {
+  if (dragged) return; // (the end of a drag, not a click)
   const photo = previewAt(event.clientX, event.clientY);
   if (pressedBy === 'touch' && (photo === null || globe.grow[photo] < 0.9)) {
     globe.hover = photo ?? -1;
@@ -933,9 +971,10 @@ window.addEventListener(
 let touchStart: [number, number] = [0, 0];
 window.addEventListener('touchstart', (event) => {
   touchStart = [event.touches[0].clientX, event.touches[0].clientY];
+  dragged = false;
 }, { passive: true });
 window.addEventListener('touchend', (event) => {
-  if (photoOpen()) return;
+  if (photoOpen() || dragged) return; // (a swipe across the map drags it)
   const across = event.changedTouches[0].clientX - touchStart[0];
   const down = event.changedTouches[0].clientY - touchStart[1];
   if (Math.abs(across) > 50 && Math.abs(across) > 2 * Math.abs(down)) move(across < 0 ? 1 : -1);

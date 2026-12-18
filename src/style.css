@@ -29,6 +29,7 @@ body {
   display: block;
   width: 100vw;
   height: 100dvh;
+  touch-action: none; /* (the map is dragged about: see main.ts) */
 }
 
 /* --- The text beside the ball ---------------------------------------------------------------- */
