@@ -403,6 +403,7 @@ body.wide[data-chapter='map'] #turns {
 }
 
 body[data-chapter='map'] #up,
+body.no-map[data-chapter='photos'] #up, /* (while the map is not shown, the globe is the top of the page) */
 body[data-chapter='graph'] #down {
   display: none;
 }

@@ -78,7 +78,11 @@ type Phase =
   | 'toGlobe' | 'globe' | 'fromGlobe'
   | 'toMap' | 'map' | 'fromMap';
 type Chapter = 'graph' | 'photos' | 'map';
-const CHAPTERS: Chapter[] = ['map', 'photos', 'graph']; // top to bottom
+// The map above the globe is not shown for now: the page is the globe and, below it, the graph.
+// (All of the map is still here - in development, debug.goTo('map') goes to it - and setting
+// this brings it back as the top of the page.)
+const MAP_SCENE = false;
+const CHAPTERS: Chapter[] = MAP_SCENE ? ['map', 'photos', 'graph'] : ['photos', 'graph']; // top to bottom
 
 const CYCLE: Phase[] = [
   'sphere', 'choose', 'unfold', 'planar', 'fold',
@@ -167,7 +171,6 @@ let drumTouched = false; // on a touch screen, whether the last tap was on it (t
 let drumDrag: { id: number; y: number; moved: number } | null = null; // the press rolling it round
 let drumDragged = false; // whether the press under way (or just over) has rolled it: then it is not a click
 let chosenBefore = -1; // the place chosen by name in the last frame
-let aside = 1; // 0..1: how far the globe has stepped aside to make room for the drum (it does not for the graph)
 const LENS_REACH = (17 * Math.PI) / 180; // how far the map's lens sees from its middle to its rim, over the ground
 let lensWindow: Window | null = null; // the lens as last drawn
 let lensScale = 1; // CSS pixels to a radian of ground in the middle of it
@@ -459,7 +462,6 @@ function turnTowards(photo: number): number {
  * has hold of it, when the globe follows the drum instead (see the spin, in update).
  */
 function turnDrum(dt: number): void {
-  aside = clamp01(aside + (chapter === 'graph' ? -dt : dt) / 1.6);
   const wanted = chapter === 'photos' && (phase === 'globe' || phase === 'toGlobe') && globe.show > 0.6;
   drum.show = clamp01(drum.show + (wanted ? dt / 0.9 : -dt / 0.25));
   const overIt = pointer.touch ? drumTouched : pointer.active && inDrum(drum, pointer.x, pointer.y);
@@ -796,12 +798,14 @@ function render(): void {
   view.scale = (lerp(SPHERE_SIZE, FLAT_SIZE, view.unfold) * size) / reach(view.unfold, rim);
   view.cx = stage.x + stage.w / 2;
   view.cy = stage.y + stage.h / 2;
-  // As a globe, the ball steps aside - as far as it can - to leave the drum of names its room.
-  const ball = view.scale * SPHERE_OUTLINE;
+  // The ball stands aside - as far as it can - to leave the drum of names its room beside the
+  // globe; and it stands there as the graph's sphere too, so that it does not move when one
+  // becomes the other. (Unfolded, the drawing is wider, and has less room to give.)
+  const ball = (SPHERE_SIZE * size * SPHERE_OUTLINE) / reach(0, Math.PI);
   const drumRight = width - (stage.wide ? 44 : 20);
   const short = (stage.wide ? DRUM_ROOM.wide : DRUM_ROOM.narrow) - (drumRight - (view.cx + ball + 20));
-  const spare = view.cx - ball - (stage.wide ? stage.x + 8 : 14);
-  view.cx -= Math.max(0, Math.min(short, spare)) * ease(aside);
+  const spare = view.cx - Math.max(ball, lerp(SPHERE_SIZE, FLAT_SIZE, view.unfold) * size) - (stage.wide ? stage.x + lerp(8, 44, view.unfold) : 14);
+  view.cx -= Math.max(0, Math.min(short, spare));
   const mapWindow = globe.map > 0 ? zoomIntoMap(stage, width, height) : null;
   lensWindow = mapWindow;
 
@@ -1123,6 +1127,7 @@ if (import.meta.env.DEV) {
 }
 
 document.body.dataset.chapter = chapter;
+document.body.classList.toggle('no-map', !MAP_SCENE);
 sceneButton?.setAttribute('aria-pressed', 'true');
 const textPanel = document.querySelector<HTMLElement>('.panel');
 if (textPanel) keepInside(textPanel);

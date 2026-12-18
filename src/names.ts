@@ -25,7 +25,7 @@ export const WEST_TO_EAST = PHOTOS.map((_, i) => i).sort((a, b) => PHOTOS[a].lon
 const ROW = new Array<number>(COUNT);
 WEST_TO_EAST.forEach((photo, row) => (ROW[photo] = row));
 
-const SPREAD = 50; // degrees of turning, either side of a place, over which the drum turns by its row
+const SPREAD = 120; // degrees of turning, either side of a place, over which the drum turns by its row
 const FACE = 1.3; // how far round the drum can be seen from its middle, in radians (short of a quarter turn)
 /** The room the names want to the right of the globe, in CSS pixels, to be set at their full size. */
 export const DRUM_ROOM = { wide: 236, narrow: 170 };
@@ -51,7 +51,7 @@ export interface Drum {
   at: number; // the row nearest us (rows go round)
   held: boolean; // whether the pointer has hold of it: then the globe follows the drum, not the drum the globe
   line: number; // 0..1: how far the line to the chosen place's pin has been drawn
-  rows: { photo: number; y: number; half: number; left: number }[]; // the names as last drawn, to be pointed at
+  rows: { photo: number; y: number; half: number; left: number; seen: number }[]; // the names as last drawn, to be pointed at
   box: { x: number; y: number; width: number; height: number } | null; // the whole of it, as last drawn
   pitch: number; // CSS pixels from one row to the next, in the middle
 }
@@ -59,6 +59,31 @@ export interface Drum {
 export const newDrum = (): Drum => ({ show: 0, at: 0, held: false, line: 0, rows: [], box: null, pitch: 20 });
 
 const widths = new Map<string, number[]>(); // each name's width, per font
+
+// Type drawn straight onto the page is set on whole pixels, so a name moving slowly would go in
+// little jumps, each name at its own moments. So each name is drawn once, onto a picture of its
+// own, and the picture is what moves: by any fraction of a pixel, smoothly.
+const pictures = new Map<string, HTMLCanvasElement>();
+const PAD = 3; // CSS pixels of margin round a name in its picture
+function picture(name: string, font: string, size: number, width: number, colour: string, pixelRatio: number): HTMLCanvasElement {
+  const key = [name, font, colour, pixelRatio].join('|');
+  let kept = pictures.get(key);
+  if (!kept) {
+    if (pictures.size > 6 * COUNT) pictures.clear(); // (the plate's colour, or the size of the page, has moved on)
+    kept = document.createElement('canvas');
+    kept.width = Math.ceil((width + 2 * PAD) * pixelRatio);
+    kept.height = Math.ceil((size * 1.6 + 2 * PAD) * pixelRatio);
+    const own = kept.getContext('2d')!;
+    own.scale(pixelRatio, pixelRatio);
+    own.font = font;
+    own.letterSpacing = '0.06em';
+    own.textBaseline = 'middle';
+    own.fillStyle = colour;
+    own.fillText(name, PAD, kept.height / pixelRatio / 2);
+    pictures.set(key, kept);
+  }
+  return kept;
+}
 
 /**
  * Draw the drum: its right edge at `right`, its middle at height `y`, with `room` to its left
@@ -101,6 +126,8 @@ export function drawDrum(
   const font = FONT(size);
   const width = measure(font);
   ctx.font = font;
+  const pixelRatio = ctx.getTransform().a;
+  ctx.imageSmoothingQuality = 'high';
   drum.pitch = size * 1.8;
   const edge = right - 16; // where the names end; the scale runs down the right of them
   const reach = radius * Math.sin(FACE);
@@ -142,11 +169,14 @@ export function drawDrum(
     ctx.moveTo(right - (PHOTOS[photo].major ? 8 : 4), y);
     ctx.lineTo(right, y);
     ctx.stroke();
-    ctx.fillStyle = isChosen ? css(plate.accent, seen) : css(plate.line, lerp(0.26, 0.95, lit) * seen);
+    const image = picture(names[photo], font, size, width[photo], css(isChosen ? plate.accent : plate.line), pixelRatio);
+    const [w, h] = [image.width / pixelRatio, image.height / pixelRatio];
+    ctx.globalAlpha = isChosen ? seen : lerp(0.26, 0.95, lit) * seen;
+    ctx.drawImage(image, edge + PAD - w, y - (h * flat) / 2, w, h * flat);
+    ctx.globalAlpha = 1;
     ctx.save();
     ctx.translate(0, y);
     ctx.scale(1, flat);
-    ctx.fillText(names[photo], edge, 0);
     let left = edge - width[photo];
     if (isChosen && PHOTOS[photo].year) {
       // (The chosen place's year goes before its name.)
@@ -155,7 +185,7 @@ export function drawDrum(
       left -= 12 + ctx.measureText(PHOTOS[photo].year!).width;
     }
     ctx.restore();
-    drum.rows.push({ photo, y, half: (drum.pitch * flat) / 2, left: edge - width[photo] });
+    drum.rows.push({ photo, y, half: (drum.pitch * flat) / 2, left: edge - width[photo], seen });
     if (isChosen) chosenRow = { y, left, seen };
   }
   drum.box = { x: edge - Math.max(...width) - 14, y: middle - reach - 6, width: right + 14 - (edge - Math.max(...width) - 14), height: 2 * reach + 12 };
@@ -189,7 +219,8 @@ export function drawDrum(
 /** The photograph whose name is at a point of the page, if any. */
 export function nameAt(drum: Drum, x: number, y: number): number | null {
   if (drum.show < 0.5 || !inDrum(drum, x, y)) return null;
-  for (const row of drum.rows) if (Math.abs(y - row.y) <= row.half) return row.photo; // (anywhere along its row)
+  // (Anywhere along its row; but not a name so far round the drum that it has all but faded away.)
+  for (const row of drum.rows) if (row.seen > 0.3 && Math.abs(y - row.y) <= row.half) return row.photo;
   return null;
 }
 
