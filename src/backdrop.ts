@@ -81,10 +81,10 @@ const EARTH_DAY = 'earth/day.jpg';
 const EARTH_NIGHT_WATER = 'earth/night-water.png';
 const EARTH_PHOTO_WIDTH = 2048;
 // Zoomed in to the map, North America is drawn from a much sharper picture: a piece of the same
-// Blue Marble (August 2004) at its full size, from 170 to 40 degrees west and from 5 to 85
-// degrees north, 4096 x 2048 pixels (as large as every graphics card takes).
+// Blue Marble (August 2004) at very nearly its full size, from 132 to 58 degrees west and from 22
+// to 62 degrees north, 4096 x 2048 pixels (as large as every graphics card takes).
 const EARTH_DETAIL = 'earth/america.jpg';
-const DETAIL = { west: -170, east: -40, south: 5, north: 85, width: 4096 };
+const DETAIL = { west: -132, east: -58, south: 22, north: 62, width: 4096 };
 
 const DOT_PITCH = 5; // CSS pixels between neighbouring halftone dots
 
@@ -106,6 +106,10 @@ const float CAMERA = 7.0;  // the camera's distance from the centre of the spher
 const float PI = 3.14159265;
 const float EARTH_TEXELS = ${EARTH_PHOTO_WIDTH.toFixed(1)}; // the photograph's width in pixels
 const vec3 AIR = vec3(0.4, 0.65, 1.0); // the colour of the sky, seen from space
+// Printed as a map: the tone of the darkest land, how much the photograph's light adds to it, and how
+// strongly the hills' light and shade are laid over it; and the sea's tone, and what its depths add.
+const vec3 PRINT_LAND = vec3(0.19, 0.42, 1.6);
+const vec2 PRINT_SEA = vec2(0.045, 0.2);
 // Where the sharper picture lies in the whole one (west, north, east, south, as fractions of its
 // width and height), and its own pixels across a radian of longitude.
 const vec4 DETAIL = vec4(${(DETAIL.west + 180) / 360}, ${(90 - DETAIL.north) / 180}, ${(DETAIL.east + 180) / 360}, ${(90 - DETAIL.south) / 180});
@@ -192,7 +196,10 @@ vec3 globeSun() { return normalize(vec3(1.8 * light, 0.45)); }
 // photograph, averaged over just the patch of ground that one pixel covers - so it is as sharp
 // as the screen allows, without shimmering. (Choosing the averaging by hand, where the extension
 // allows, also avoids a seam down the line where the photograph's two edges meet.)
-vec3 earthUnder(vec2 at) {
+//
+// It also gives what is printed there when the globe is a map (see main): how bright, how much
+// it is water, and how strongly the hairline of a coast runs through.
+vec3 earthUnder(vec2 at, out vec3 print) {
   vec2 s = (at - ball.xy) / ball.z;
   float outline = CAMERA / sqrt(CAMERA * CAMERA - 1.0);
   s *= min(1.0, 0.999 * outline / max(length(s), 1e-6)); // (just past the rim, the rim's own colour)
@@ -222,16 +229,36 @@ vec3 earthUnder(vec2 at) {
   vec2 inDetail = (where - DETAIL.xy) / (DETAIL.zw - DETAIL.xy);
   vec2 edges = min(inDetail, 1.0 - inDetail);
   float useDetail = detailShow * smoothstep(0.0, 0.02, min(edges.x, edges.y));
+  float relief = 0.0; // how much lighter or darker the ground is than the country round about: its hills' light and shade
+  float coast = 0.0;  // how strongly the hairline of a coast runs through here
   if (useDetail > 0.0) {
 #ifdef CHOSEN_BLUR
     float detailLod = log2(max(DETAIL_TEXELS / ball.z / max(n.z, 0.15), 1.0));
     vec3 sharp = texture2DLodEXT(earthDetail, inDetail, detailLod).rgb;
+    if (globeFlat > 0.0) {
+      relief = useDetail * dot(sharp - texture2DLodEXT(earthDetail, inDetail, detailLod + 4.0).rgb, vec3(0.2126, 0.7152, 0.0722));
+#ifdef CONTOURS
+      // The coast is the line along which the ground, a little out of focus, is just blue enough to be water.
+      vec3 soft = texture2DLodEXT(earthDetail, inDetail, detailLod + 1.0).rgb;
+      float blue = soft.b - max(soft.r, soft.g) - 0.075;
+      coast = useDetail * (1.0 - smoothstep(0.85, 0.98, water)) * (1.0 - smoothstep(0.5, 1.3, abs(blue) / max(fwidth(blue), 1e-5)));
+#endif
+    }
 #else
     vec3 sharp = texture2D(earthDetail, inDetail).rgb;
 #endif
     photo = mix(photo, sharp, useDetail);
-    water = mix(water, smoothstep(0.03, 0.12, sharp.b - max(sharp.r, sharp.g)), useDetail);
+    // (Far out to sea the coarse mask is trusted: the deep water's colour is too dark to tell.)
+    water = mix(water, max(smoothstep(0.03, 0.12, sharp.b - max(sharp.r, sharp.g)), smoothstep(0.85, 0.98, water)), useDetail);
   }
+
+  // As a printed map: the land's tone is the photograph's own, evened out (so that desert and
+  // forest are not far apart) with the light and shade of its hills laid back over it, and lifted
+  // clear of the sea's, which is dark and nearly even; and a hairline where they meet (only
+  // where the sharper picture is there to draw it from).
+  float tone = dot(photo, vec3(0.2126, 0.7152, 0.0722));
+  float landTone = PRINT_LAND.x + PRINT_LAND.y * (1.0 - exp(-3.5 * (tone - relief))) + PRINT_LAND.z * relief;
+  print = vec3(mix(landTone, PRINT_SEA.x + PRINT_SEA.y * tone, water), water, coast);
 
   // Graded, as a modern photograph would be: the land a little less saturated, with a gentle
   // curve that deepens its darks; and the sea a little darker and cooler, so that the land
@@ -410,7 +437,22 @@ void main() {
     float glow = exp(-beyond * 22.0) * (0.05 + 0.95 * sunlit) * globeShow * earthShow * ballShow * (1.0 - smoothstep(0.0, 0.12, globeFlat));
     colour = mix(colour, AIR, 0.4 * glow);
     // (The globe is worked out only where it shows, not for the whole screen.)
-    if (photoShow > 0.0) colour = mix(colour, earthUnder(pixel), photoShow);
+    if (photoShow > 0.0) {
+      vec3 print;
+      vec3 earth = earthUnder(pixel, print);
+      if (globeFlat > 0.0) {
+        // Zoomed in to the map, the photograph gives way to a print of it: in the page's inks,
+        // through the page's screen (the inks follow the tone closely, and the dots only lighten
+        // it a touch, so the coasts stay sharp), with the coasts drawn in.
+        float printTone = clamp(print.x, 0.0, 1.0);
+        float printRadius = 0.56 * sqrt(printTone) * (1.0 + 0.1 * (hash(floor(g2)) - 0.5));
+        float inPrintDot = 1.0 - smoothstep(printRadius - blur, printRadius + blur, length(cell2));
+        vec3 printed = mix(inks(printTone - 0.08), min(inks(printTone + 0.1), vec3(1.0)), inPrintDot);
+        printed = mix(printed, ink3, 0.75 * print.z);
+        earth = mix(earth, printed, globeFlat);
+      }
+      colour = mix(colour, earth, photoShow);
+    }
   }
 
   // Off the ball: the contour lines, faint, and the accent ink's own screen.

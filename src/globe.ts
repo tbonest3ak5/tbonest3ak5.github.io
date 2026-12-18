@@ -15,7 +15,7 @@
 // its previews are laid out once, fanned out where the pins crowd, and then stay put.
 
 import { type Plate, type Colour, css, mix } from './plates';
-import { type View, onSphere, project } from './view';
+import { type View, CENTRE_ZOOM, onSphere, project } from './view';
 import type { Window } from './backdrop';
 import { type Vec3, type Mat3, cross, ease, lerp, smoothstep, transform, normalize } from './vec';
 
@@ -80,20 +80,23 @@ export function onGlobe(lat: number, lon: number): Vec3 {
   return [Math.cos(phi) * Math.sin(lambda), Math.sin(phi), Math.cos(phi) * Math.cos(lambda)];
 }
 
-/**
- * The turn from the globe's frame to the world that brings the middle of a region's photographs
- * (the middle of their spread in latitude and longitude) straight towards us, with north up.
- */
-export function facingRegion(region: Region): Mat3 {
-  const here = PHOTOS.filter((photo) => photo.region === region);
-  const middle = (values: number[]) => (Math.min(...values) + Math.max(...values)) / 2;
-  const towardsUs = onGlobe(middle(here.map((p) => p.lat)), middle(here.map((p) => p.lon)));
+/** The turn from the globe's frame to the world that brings a place straight towards us, with north up. */
+export function facingPlace(lat: number, lon: number): Mat3 {
+  const towardsUs = onGlobe(lat, lon);
   const north: Vec3 = [0, 1, 0];
   const lift = north[1] * towardsUs[1];
   const up = normalize([-lift * towardsUs[0], 1 - lift * towardsUs[1], -lift * towardsUs[2]]);
   const right = cross(up, towardsUs);
   return [...right, ...up, ...towardsUs];
 }
+
+/**
+ * How far the map's lens may be dragged (the place at its middle): over the region's
+ * photographs, and no further than the sharp picture of the region reaches (see backdrop.ts).
+ */
+export const LENS_BOUNDS: Record<Region, { west: number; east: number; south: number; north: number }> = {
+  america: { west: -123, east: -64, south: 36, north: 51 },
+};
 
 /** Where a preview box was drawn, so that it can later be clicked. */
 export interface Preview {
@@ -112,7 +115,8 @@ export interface GlobeLayer {
   region: Region; // the region whose map we zoom into
   map: number; // 0..1: how far zoomed into it, eased
   mapPreviews: number; // 0..1: the map's previews fading in once it has arrived
-  mapLayout: { key: string; boxes: Map<number, Preview> } | null; // where they go, once worked out
+  lens: { lat: number; lon: number }; // the place at the middle of the map, which can be dragged about
+  mapLayout: { key: string; offsets: Map<number, [number, number]> } | null; // where each preview goes from its pin's head, once worked out
   hover: number; // the photograph whose preview the pointer is over (or that was tapped), or -1
   named: number; // the photograph chosen by its name (see names.ts), or -1: its preview grows to the left of its pin
   grow: Float32Array; // per photo, 0..1: how far its preview has grown, from being hovered over
@@ -128,6 +132,7 @@ export function globeLayer(count: number, frame: Mat3): GlobeLayer {
     region: 'america',
     map: 0,
     mapPreviews: 0,
+    lens: { lat: 44.5, lon: -76 }, // (the map opens where the photographs are thickest)
     mapLayout: null,
     hover: -1,
     named: -1,
@@ -141,7 +146,7 @@ const MAP_PIN_HEIGHT = 0.035; // ...and on the map, where the zoom would make th
 /** How much the previews shrink with the ball on a small screen (baseRadius tops out at 3.8). */
 export const previewFit = (baseRadius: number): number => Math.min(1, baseRadius / 3.8);
 const PREVIEW = { width: 96, height: 64, gap: 14 }; // CSS pixels, on a large screen (smaller with the ball on a small one)
-export const MAP_PREVIEW = { width: 60, height: 40 }; // likewise, on the map: small, to sit right beside its pin
+const MAP_PREVIEW = { width: 90, height: 60 }; // likewise, on the map: to sit right beside its pin
 const ENLARGED = { width: 216, height: 144 }; // a preview hovered over, on the globe or the map
 const LEVELS = 12;
 const TAU = Math.PI * 2;
@@ -255,19 +260,34 @@ export function drawGlobe(
     }
   }
   if (globe.mapPreviews > 0 && window) {
+    // The map can be dragged about, so each preview keeps its place beside its pin: where that
+    // is, is worked out once, for all the region's pins at once, as they lie on a flat map of
+    // this scale (true to scale along every parallel).
     const onMap = pins.filter(({ i }) => PHOTOS[i].region === globe.region);
     const [mapWidth, mapHeight] = [MAP_PREVIEW.width * fit, MAP_PREVIEW.height * fit];
-    const key = [window.x, window.y, window.halfWidth, window.halfHeight, mapWidth].map(Math.round).join();
+    const perDegree = (view.scale * CENTRE_ZOOM * Math.PI) / 180; // CSS pixels to a degree, in the middle of the map
+    const key = [perDegree * 10, mapWidth].map(Math.round).join();
     if (globe.map === 1 && globe.mapLayout?.key !== key) {
-      globe.mapLayout = { key, boxes: layOutMap(onMap, pins.map((pin) => pin.head), window, mapWidth, mapHeight, fit) };
+      const here = PHOTOS.map((photo, i) => ({ photo, i })).filter(({ photo }) => photo.region === globe.region);
+      const meridian = here.reduce((sum, { photo }) => sum + photo.lon, 0) / here.length;
+      const flat = here.map(({ photo, i }) => ({
+        i,
+        head: [(photo.lon - meridian) * Math.cos((photo.lat * Math.PI) / 180) * perDegree, -photo.lat * perDegree] as [number, number],
+      }));
+      globe.mapLayout = { key, offsets: layOutMap(flat, mapWidth, mapHeight, fit) };
     }
     for (const { i, rise, head, shade } of onMap) {
-      const box = globe.mapLayout?.boxes.get(i);
-      if (box) shown.push({ head, shade, show: rise * globe.mapPreviews, box });
+      const offset = globe.mapLayout?.offsets.get(i);
+      if (!offset) continue;
+      const box = { photo: i, x: head[0] + offset[0], y: head[1] + offset[1], width: mapWidth, height: mapHeight };
+      // (Fading away towards the rim of the lens, rather than being cut off by it.)
+      const out = Math.hypot(box.x + mapWidth / 2 - window.x, box.y + mapHeight / 2 - window.y) / window.halfWidth;
+      const inside = 1 - smoothstep(0.74, 0.96, out);
+      if (inside > 0.02) shown.push({ head, shade, show: rise * globe.mapPreviews * inside, box });
     }
   }
 
-  // A preview hovered over grows about its middle (kept inside the map, or the page), and is
+  // A preview hovered over grows about its middle (kept inside the lens, or the page), and is
   // drawn over the rest.
   const [pageWidth, pageHeight] = [ctx.canvas.clientWidth, ctx.canvas.clientHeight];
   for (const item of shown) {
@@ -275,8 +295,9 @@ export function drawGlobe(
     if (g === 0) continue;
     const { x, y, width: w0, height: h0 } = item.box;
     const [w, h] = [lerp(w0, ENLARGED.width * fit, g), lerp(h0, ENLARGED.height * fit, g)];
-    const [minX, maxX] = window ? [window.x - window.halfWidth + 8, window.x + window.halfWidth - 8] : [8, pageWidth - 8];
-    const [minY, maxY] = window ? [window.y - window.halfHeight + 8, window.y + window.halfHeight - 8] : [8, pageHeight - 8];
+    const within = window ? window.halfWidth * 0.74 : 0; // (half the side of a square well inside the lens)
+    const [minX, maxX] = window ? [window.x - within, window.x + within] : [8, pageWidth - 8];
+    const [minY, maxY] = window ? [window.y - within, window.y + within] : [8, pageHeight - 8];
     // (One chosen by its name stands clear of its pin, on the side away from the names, so that
     // the name, the line from it, the pin and the picture read across in a row.)
     const named = item.box.photo === globe.named;
@@ -314,36 +335,40 @@ export function drawGlobe(
   globe.previews = shown.map((pin) => pin.box);
   ctx.restore();
 
-  // The map's plate: a hairline frame, and its title in the corner, as on a printed map.
+  // The map's lens: a hairline round it, as round a plate in an atlas, with a mark at each
+  // quarter; and under it, small, the place at its middle.
   if (window && globe.map > 0.5) {
     const strength = smoothstep(0.5, 1, globe.map) * globe.show;
-    const left = window.x - window.halfWidth;
-    const top = window.y - window.halfHeight;
-    ctx.strokeStyle = css(plate.line, 0.5 * strength);
+    const { x, y, halfWidth: radius } = window;
     ctx.lineWidth = 1;
-    ctx.strokeRect(Math.round(left) - 0.5, Math.round(top) - 0.5, Math.round(2 * window.halfWidth) + 1, Math.round(2 * window.halfHeight) + 1);
+    ctx.strokeStyle = css(plate.line, 0.4 * strength);
+    ctx.beginPath();
+    ctx.arc(x, y, radius + 0.5, 0, TAU);
+    for (let k = 0; k < 4; k++) {
+      const [dx, dy] = [Math.cos((k / 4) * TAU), Math.sin((k / 4) * TAU)];
+      ctx.moveTo(x + dx * (radius + 5), y + dy * (radius + 5));
+      ctx.lineTo(x + dx * (radius + 11), y + dy * (radius + 11));
+    }
+    ctx.stroke();
+    const degrees = (value: number, plus: string, minus: string) => `${Math.abs(value).toFixed(1)}\u00b0${value >= 0 ? plus : minus}`;
     ctx.font = TITLE_FONT;
     ctx.letterSpacing = '0.16em';
     ctx.textBaseline = 'top';
-    const title = REGION_TITLES[globe.region].toUpperCase();
-    const pad = 12;
-    const titleWidth = ctx.measureText(title).width;
-    ctx.fillStyle = css(plate.inks[0], 0.75 * strength);
-    ctx.fillRect(left + pad - 6, top + pad - 5, titleWidth + 12, 21);
-    ctx.fillStyle = css(plate.line, strength);
-    ctx.fillText(title, left + pad, top + pad);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = css(plate.line, 0.5 * strength * globe.mapPreviews);
+    ctx.fillText(`${degrees(globe.lens.lat, 'N', 'S')}  ${degrees(globe.lens.lon, 'E', 'W')}`, x, y + radius + 22);
+    ctx.textAlign = 'start';
     ctx.letterSpacing = '0px';
   }
 }
 
 /**
- * Where the map's previews go: each small one right beside its pin. The map is still, so this
- * is worked out once and kept.
+ * Where the map's previews go: each right beside its pin, as an offset from the pin's head to the
+ * preview's corner. The pins are given as they lie on a flat map; this is worked out once and kept.
  *
  * The pins are taken most crowded first, while there is still room round a crowd. For each,
  * every spot round it is tried - in rings further and further out, every 15 degrees - and a
- * spot is ruled out if its preview would overlap one already placed, cover any pin, or not fit
- * inside the map. Of the spots left, the one chosen is the one in the most open country - the
+ * spot is ruled out if its preview would overlap one already placed or cover any pin. Of the spots left, the one chosen is the one in the most open country - the
  * fewest pins and previews near it - whose leader is nearest to a comfortable length: so that
  * every preview stands a little off its pin, a crowd's previews spread into whatever room there
  * is round about, and none goes further than it has to. There are heavy penalties for a leader
@@ -352,34 +377,22 @@ export function drawGlobe(
  */
 function layOutMap(
   pins: { i: number; head: [number, number] }[],
-  heads: [number, number][],
-  window: Window,
   width: number,
   height: number,
   fit: number,
-): Map<number, Preview> {
+): Map<number, [number, number]> {
+  const heads = pins.map((pin) => pin.head);
   const MARGIN = 6; // CSS pixels between previews (their frames stand 2.5 out, leaving 1 clear)
   const HEAD_ROOM = 7; // between a preview and any pin's head
-  const INSET = 10; // between a preview and the edge of the map
-  const TITLE = { width: 150, height: 36 }; // kept clear at the top left, for the map's title
   const CROSSING = 400; // the cost of a leader crossing another, or running under a preview, in pixels of leader
   const ANGLES = 24;
   const LEADER = 24 * fit; // a comfortable length of leader: a shorter one costs twice what a longer one does
   const REACH = 90 * fit; // how near a pin or a preview has to be to crowd a spot
   const CROWDING = 40; // the cost of each pin or preview right by a spot, in pixels of leader
-  const DISTANCES = [6, 14, 24, 36, 50, 66, 84, 104, 128, 156, 190].map((d) => d * fit);
-  const bounds = {
-    left: window.x - window.halfWidth + INSET,
-    right: window.x + window.halfWidth - INSET,
-    top: window.y - window.halfHeight + INSET,
-    bottom: window.y + window.halfHeight - INSET,
-  };
-
+  const DISTANCES = [6, 14, 24, 36, 50, 66, 84, 104, 128, 156, 190, 230].map((d) => d * fit);
   type Rect = { x: number; y: number; width: number; height: number };
   type Segment = [[number, number], [number, number]];
-  const placed: { rect: Rect; leader: Segment }[] = [
-    { rect: { x: bounds.left - INSET, y: bounds.top - INSET, ...TITLE }, leader: [[0, 0], [0, 0]] },
-  ];
+  const placed: { rect: Rect; leader: Segment }[] = [];
   const nearestOn = (r: Rect, [px, py]: [number, number]): [number, number] => [
     Math.max(r.x - 2.5, Math.min(r.x + r.width + 2.5, px)),
     Math.max(r.y - 2.5, Math.min(r.y + r.height + 2.5, py)),
@@ -407,7 +420,7 @@ function layOutMap(
   const order = [...pins].sort((a, b) => crowd(b.head) - crowd(a.head));
   // How crowded a spot is: how many pins and previews are near it, each counting for less the further off it is.
   const near = (x: number, y: number, [px, py]: [number, number]) => Math.exp(-((Math.hypot(x - px, y - py) / REACH) ** 2));
-  const result = new Map<number, Preview>();
+  const result = new Map<number, [number, number]>();
   for (const { i, head } of order) {
     let best: { cost: number; rect: Rect; leader: Segment } | null = null;
     for (const distance of DISTANCES) {
@@ -417,14 +430,13 @@ function layOutMap(
         const cx = head[0] + dx * (distance + width / 2);
         const cy = head[1] + dy * (distance + height / 2);
         const rect: Rect = { x: cx - width / 2, y: cy - height / 2, width, height };
-        if (rect.x < bounds.left || rect.x + width > bounds.right || rect.y < bounds.top || rect.y + height > bounds.bottom) continue;
         if (placed.some((other) => overlaps(rect, other.rect, MARGIN))) continue;
         if (heads.some((h) => covers(rect, h, HEAD_ROOM))) continue;
         const leader: Segment = [head, nearestOn(rect, head)];
         const length = Math.hypot(leader[1][0] - head[0], leader[1][1] - head[1]);
         let cost = length < LEADER ? 2 * (LEADER - length) : length - LEADER;
         for (const other of heads) if (other !== head) cost += CROWDING * near(cx, cy, other);
-        for (const { rect: r } of placed.slice(1)) cost += CROWDING * near(cx, cy, [r.x + r.width / 2, r.y + r.height / 2]); // (not the title)
+        for (const { rect: r } of placed) cost += CROWDING * near(cx, cy, [r.x + r.width / 2, r.y + r.height / 2]);
         for (const other of placed) {
           if (crosses(leader, other.leader)) cost += CROSSING;
           if (through(leader, other.rect)) cost += CROSSING;
@@ -434,12 +446,12 @@ function layOutMap(
       }
     }
     if (!best) {
-      // (Nowhere free: the map is too small for its previews. Beside the pin, then.)
+      // (Nowhere free. Beside the pin, then.)
       const rect: Rect = { x: head[0] + 8, y: head[1] - height / 2, width, height };
       best = { cost: 0, rect, leader: [head, nearestOn(rect, head)] };
     }
     placed.push({ rect: best.rect, leader: best.leader });
-    result.set(i, { photo: i, ...best.rect });
+    result.set(i, [best.rect.x - head[0], best.rect.y - head[1]]);
   }
   return result;
 }
