@@ -114,6 +114,7 @@ export interface GlobeLayer {
   mapPreviews: number; // 0..1: the map's previews fading in once it has arrived
   mapLayout: { key: string; boxes: Map<number, Preview> } | null; // where they go, once worked out
   hover: number; // the photograph whose preview the pointer is over (or that was tapped), or -1
+  named: number; // the photograph chosen by its name (see names.ts), or -1: its preview grows to the left of its pin
   grow: Float32Array; // per photo, 0..1: how far its preview has grown, from being hovered over
 }
 
@@ -129,6 +130,7 @@ export function globeLayer(count: number, frame: Mat3): GlobeLayer {
     mapPreviews: 0,
     mapLayout: null,
     hover: -1,
+    named: -1,
     grow: new Float32Array(count),
   };
 }
@@ -165,6 +167,13 @@ const FINE_GRATICULE: Vec3[][] = [
   ...[-80, -70, -50, -40, -20, -10, 10, 20, 40, 50, 70, 80].map((lat) => line(lat, null, 180)),
   ...Array.from({ length: 36 }, (_, m) => m * 10).filter((lon) => lon % 30 !== 0).map((lon) => line(null, lon, 90)),
 ];
+
+/** Where a photograph's pin has its head on the page, and how squarely its place faces us (not at all, below 0). */
+export function pinHead(view: View, globe: GlobeLayer, photo: number): { head: [number, number]; facing: number } {
+  const base = transform(globe.frame, onGlobe(PHOTOS[photo].lat, PHOTOS[photo].lon));
+  const lift = 1 + lerp(PIN_HEIGHT, MAP_PIN_HEIGHT, globe.map) * globe.rise[photo];
+  return { head: project(view, [base[0] * lift, base[1] * lift, base[2] * lift]), facing: onSphere(view, base).facing };
+}
 
 export function drawGlobe(
   ctx: CanvasRenderingContext2D,
@@ -217,8 +226,7 @@ export function drawGlobe(
     .sort((a, b) => a.at.facing - b.at.facing)
     .map(({ i, base, at }) => {
       const rise = globe.rise[i];
-      const lift = 1 + lerp(PIN_HEIGHT, MAP_PIN_HEIGHT, globe.map) * rise;
-      const head = project(view, [base[0] * lift, base[1] * lift, base[2] * lift]);
+      const { head } = pinHead(view, globe, i);
       const up = transform(view.rot, base);
       const sunlit = smoothstep(-0.1, 0.25, up[0] * sun[0] + up[1] * sun[1] + up[2] * sun[2]);
       const daylight = sunlit + (1 - sunlit) * globe.map; // the map is daylight everywhere
@@ -226,16 +234,17 @@ export function drawGlobe(
       return { i, at, rise, head, shade };
     });
 
-  // The previews: on the globe, the major places', each just beyond its pin while it faces us
-  // squarely enough to have room; on the map, every one of its pins', laid out once it is still.
+  // The previews: on the globe, the major places' - and that of a place chosen by name (see
+  // names.ts), which grows in - each just beyond its pin while it faces us squarely enough to
+  // have room; on the map, every one of its pins', laid out once it is still.
   const globeShows = 1 - smoothstep(0, 0.3, globe.map);
   const width = PREVIEW.width * fit;
   const height = PREVIEW.height * fit;
   const shown: { head: [number, number]; shade: Colour; show: number; box: Preview }[] = [];
   if (globeShows > 0) {
     for (const { i, at, rise, head, shade } of pins) {
-      if (!PHOTOS[i].major) continue;
-      const show = rise * smoothstep(0.25, 0.55, at.facing) * globeShows;
+      if (!PHOTOS[i].major && globe.grow[i] === 0) continue;
+      const show = rise * smoothstep(0.25, 0.55, at.facing) * globeShows * (PHOTOS[i].major ? 1 : ease(globe.grow[i]));
       if (show < 0.02) continue;
       const away = Math.atan2(head[1] - view.cy, head[0] - view.cx);
       const grow = 0.75 + 0.25 * show;
@@ -268,8 +277,14 @@ export function drawGlobe(
     const [w, h] = [lerp(w0, ENLARGED.width * fit, g), lerp(h0, ENLARGED.height * fit, g)];
     const [minX, maxX] = window ? [window.x - window.halfWidth + 8, window.x + window.halfWidth - 8] : [8, pageWidth - 8];
     const [minY, maxY] = window ? [window.y - window.halfHeight + 8, window.y + window.halfHeight - 8] : [8, pageHeight - 8];
-    const cx = Math.min(maxX - w / 2, Math.max(minX + w / 2, x + w0 / 2));
-    const cy = Math.min(maxY - h / 2, Math.max(minY + h / 2, y + h0 / 2));
+    // (One chosen by its name stands clear of its pin, on the side away from the names, so that
+    // the name, the line from it, the pin and the picture read across in a row.)
+    const named = item.box.photo === globe.named;
+    const [mx, my] = named
+      ? [lerp(x + w0 / 2, item.head[0] - (PREVIEW.gap * fit + 10 + w / 2), g), lerp(y + h0 / 2, item.head[1], g)]
+      : [x + w0 / 2, y + h0 / 2];
+    const cx = Math.min(maxX - w / 2, Math.max(minX + w / 2, mx));
+    const cy = Math.min(maxY - h / 2, Math.max(minY + h / 2, my));
     item.box = { photo: item.box.photo, x: cx - w / 2, y: cy - h / 2, width: w, height: h };
   }
   shown.sort((a, b) => globe.grow[a.box.photo] - globe.grow[b.box.photo]);

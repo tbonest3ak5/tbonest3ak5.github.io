@@ -29,6 +29,7 @@ body {
   display: block;
   width: 100vw;
   height: 100dvh;
+  touch-action: none; /* (the drum of names is dragged round: see names.ts) */
 }
 
 /* --- The text beside the ball ---------------------------------------------------------------- */
