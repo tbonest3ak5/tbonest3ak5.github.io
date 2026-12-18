@@ -478,7 +478,7 @@ function turnDrum(dt: number): void {
     drum.at += behind * (drumSet ? 1 - Math.exp(-dt * 5) : 1);
     drumSet = true;
   }
-  // The line to the chosen place's pin is drawn afresh for each place.
+  // The ring round the chosen place's pin fades in afresh for each place.
   const chosen = drum.held ? globe.hover : -1;
   drum.line = chosen === chosenBefore ? Math.min(1, drum.line + dt / 0.35) : 0;
   chosenBefore = chosen;
@@ -871,7 +871,7 @@ function render(): void {
     const where = { right: drumRight, y: view.cy, radius: Math.min(230, ball * 0.84), room: drumRight - (view.cx + ball + 20), wide: stage.wide };
     const turn = multiply(view.rot, globe.frame);
     const facing = (photo: number) => transform(turn, onGlobe(PHOTOS[photo].lat, PHOTOS[photo].lon))[2];
-    const chosen = drum.held ? globe.hover : -1;
+    const chosen = globe.hover; // (pointed at by its name, or by its preview on the globe)
     drawDrum(ctx, scene.plate, drum, where, facing, chosen, chosen >= 0 ? pinHead(view, globe, chosen) : null, time);
   }
   if (globe.show > 0) drawGlobe(ctx, view, scene.plate, globe, pinRadius(size), light, mapWindow);
