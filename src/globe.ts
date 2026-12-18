@@ -320,27 +320,19 @@ export function drawGlobe(
   globe.previews = shown.map((pin) => pin.box);
   ctx.restore();
 
-  // The map's lens: shaded towards its rim, as glass is, with a hairline round it marked off
-  // every ten degrees like a compass, and under it the place at its middle.
+  // The map's lens: a hairline round it, as round a plate in an atlas, with a mark at each
+  // quarter; and under it, small, the place at its middle.
   if (window && globe.map > 0.5) {
     const strength = smoothstep(0.5, 1, globe.map) * globe.show;
     const { x, y, halfWidth: radius } = window;
-    const shade = ctx.createRadialGradient(x, y, radius * 0.72, x, y, radius);
-    shade.addColorStop(0, css(plate.inks[0], 0));
-    shade.addColorStop(1, css(plate.inks[0], 0.7 * strength));
-    ctx.fillStyle = shade;
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, TAU);
-    ctx.fill();
     ctx.lineWidth = 1;
-    ctx.strokeStyle = css(plate.line, 0.5 * strength);
+    ctx.strokeStyle = css(plate.line, 0.4 * strength);
     ctx.beginPath();
     ctx.arc(x, y, radius + 0.5, 0, TAU);
-    for (let k = 0; k < 36; k++) {
-      const [dx, dy] = [Math.cos((k / 36) * TAU), Math.sin((k / 36) * TAU)];
-      const length = k % 9 === 0 ? 10 : k % 3 === 0 ? 6 : 3;
-      ctx.moveTo(x + dx * (radius + 4), y + dy * (radius + 4));
-      ctx.lineTo(x + dx * (radius + 4 + length), y + dy * (radius + 4 + length));
+    for (let k = 0; k < 4; k++) {
+      const [dx, dy] = [Math.cos((k / 4) * TAU), Math.sin((k / 4) * TAU)];
+      ctx.moveTo(x + dx * (radius + 5), y + dy * (radius + 5));
+      ctx.lineTo(x + dx * (radius + 11), y + dy * (radius + 11));
     }
     ctx.stroke();
     const degrees = (value: number, plus: string, minus: string) => `${Math.abs(value).toFixed(1)}\u00b0${value >= 0 ? plus : minus}`;
@@ -348,8 +340,8 @@ export function drawGlobe(
     ctx.letterSpacing = '0.16em';
     ctx.textBaseline = 'top';
     ctx.textAlign = 'center';
-    ctx.fillStyle = css(plate.line, 0.8 * strength * globe.mapPreviews);
-    ctx.fillText(`${degrees(globe.lens.lat, 'N', 'S')}  ${degrees(globe.lens.lon, 'E', 'W')}  \u00b7  DRAG TO LOOK AROUND`, x, y + radius + 22);
+    ctx.fillStyle = css(plate.line, 0.5 * strength * globe.mapPreviews);
+    ctx.fillText(`${degrees(globe.lens.lat, 'N', 'S')}  ${degrees(globe.lens.lon, 'E', 'W')}`, x, y + radius + 22);
     ctx.textAlign = 'start';
     ctx.letterSpacing = '0px';
   }

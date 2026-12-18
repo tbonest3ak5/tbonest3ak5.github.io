@@ -159,7 +159,7 @@ const globe: GlobeLayer = globeLayer(PHOTOS.length, IDENTITY);
 // Which pins are up (per photo, 0..1): every one on the globe, the region's on its map.
 const pinned = new Float32Array(PHOTOS.length).fill(1);
 const PIN_SECONDS = 0.45; // for a pin to rise or sink as the globe and the map trade places
-const LENS_REACH = (11 * Math.PI) / 180; // how far the map's lens sees from its middle to its rim, over the ground
+const LENS_REACH = (17 * Math.PI) / 180; // how far the map's lens sees from its middle to its rim, over the ground
 let lensWindow: Window | null = null; // the lens as last drawn
 let lensScale = 1; // CSS pixels to a radian of ground in the middle of it
 // Dragging the map: the press that is doing it, and how fast the map glides on once let go (degrees a second).
