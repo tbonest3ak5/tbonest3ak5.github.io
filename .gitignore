@@ -6,3 +6,9 @@ earth-source.jpg
 
 # Claude app settings (local dev-server config), not part of the site
 .claude/
+
+# Full-size originals for scripts/photos.py: never published (they carry GPS and other metadata)
+photos-original/
+
+# NASA's full Blue Marble (August 2004, 21600 x 10800) that public/earth/america.jpg was cut from: kept locally
+earth-source-21600.jpg

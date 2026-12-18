@@ -4,6 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Portfolio</title>
+    <link rel="icon" href="/favicon.ico?v=2" sizes="16x16 32x32 48x48" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2" />
     <!-- Until the site has drawn its first frame, only the dark paper and a faint registration
          mark show. (This style is in the page itself so that it applies at once, before the
          stylesheet and the script have arrived.) -->
@@ -287,23 +289,28 @@
       <li data-mode="tree">Min spanning tree</li>
     </ol>
 
-    <!-- The two scenes, in one word: the graphs are the GRAPHS of PHOTOGRAPHS. In the graph scene
-         only that part is lit; in the photo scene, the whole word. Pressing it (or scrolling)
-         moves between them. -->
+    <!-- The graphs and the photographs, in one word: PHOTOGRAPHS. With the photographs (the globe,
+         or its map) only PHOTO is lit; with the graphs, only GRAPHS. Pressing it moves between them. -->
     <nav id="chapters" aria-label="Scenes">
-      <button aria-pressed="false" title="Graphs and photographs"><span class="photo">Photo</span><span class="graphs">graphs</span></button>
+      <button aria-pressed="true" title="Graphs and photographs"><span class="photo">Photo</span><span class="graphs">graphs</span></button>
     </nav>
 
-    <!-- A hairline arrow under the index of views, saying there is more: down to the photographs,
-         and once there, back up to the graphs. Pressing it does the same as scrolling. -->
-    <button id="turn" aria-label="Switch between the graphs and the photographs">
-      <svg viewBox="0 0 16 32" aria-hidden="true"><path d="M8 1V30.5M1.5 24L8 30.5L14.5 24" /></svg>
-    </button>
+    <!-- Hairline arrows, saying there is more: up the page towards the map, and down it towards
+         the graphs (the map has only the arrow down, the graphs only the arrow up). Pressing one does
+         the same as scrolling. -->
+    <nav id="turns" aria-label="Up and down the page">
+      <button id="up" aria-label="Up the page">
+        <svg viewBox="0 0 16 32" aria-hidden="true"><path d="M8 1V30.5M1.5 24L8 30.5L14.5 24" /></svg>
+      </button>
+      <button id="down" aria-label="Down the page">
+        <svg viewBox="0 0 16 32" aria-hidden="true"><path d="M8 1V30.5M1.5 24L8 30.5L14.5 24" /></svg>
+      </button>
+    </nav>
 
     <!-- The legend of the map behind everything, as a printed map would have one. -->
     <p class="legend">
       White Mountains, New Hampshire &middot; <span class="where">44&deg;12.8&prime;N 71&deg;27.3&prime;W</span> &middot; contours 100&nbsp;m<br />
-      Elevation: USGS 3DEP, via Terrain Tiles on AWS &middot; Globe: NASA, Solar System Scope (CC BY 4.0)
+      Elevation: USGS 3DEP, AWS Terrain Tiles &middot; Globe: NASA, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer" title="Night lights and seas: Solar System Scope, CC BY 4.0">Solar System Scope</a>
     </p>
 
     <script type="module" src="/src/main.ts"></script>

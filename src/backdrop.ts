@@ -39,7 +39,13 @@ export interface BackdropFrame {
   time: number; // seconds
   plate: Plate;
   ball: { x: number; y: number; scale: number; show: number }; // centre (CSS pixels from the top left), pixels per sphere radius, 0..1
-  globe: { show: number; turn: Mat3 }; // how much of the globe's land to print, and the turn from the globe's frame to the world
+  globe: {
+    show: number; // how much of the globe's land to print
+    turn: Mat3; // the turn from the globe's frame to the world
+    flat: number; // 0..1: how far the globe is lit evenly, as a map is, rather than by its sun
+    window: Window | null; // where the ball shows through, when it is a map (otherwise everywhere)
+    detail: boolean; // whether the sharp map of North America is wanted (it is loaded the first time it is)
+  };
   light: [number, number]; // where the light comes from, across the screen (x right, y up)
   pointer: { x: number; y: number }; // CSS pixels from the top left
   lamp: number; // 0..1: how much the pointer lights the map, like a lamp held over it (0 with no pointer)
@@ -49,6 +55,19 @@ export interface BackdropFrame {
   // it is (0 by day, about 0.5 at the alpenglow, 1 at night), and the sun's bearing (radians
   // clockwise from north).
   sky: { show: number; dusk: number; bearing: number };
+}
+
+/**
+ * A rectangle with rounded corners, in CSS pixels: its middle, half its width and height, and the
+ * radius of its corners. Zoomed in, the globe shows only through this: it starts as the ball's
+ * own outline (a square with corners rounded all the way) and opens out into the map's plate.
+ */
+export interface Window {
+  x: number;
+  y: number;
+  halfWidth: number;
+  halfHeight: number;
+  corner: number;
 }
 
 /** Draws a frame of the backdrop, and says how far the map has faded in (0..1). */
@@ -61,6 +80,11 @@ const FADE_IN = 2; // seconds for the map, or the Earth's photograph, to fade in
 const EARTH_DAY = 'earth/day.jpg';
 const EARTH_NIGHT_WATER = 'earth/night-water.png';
 const EARTH_PHOTO_WIDTH = 2048;
+// Zoomed in to the map, North America is drawn from a much sharper picture: a piece of the same
+// Blue Marble (August 2004) at its full size, from 170 to 40 degrees west and from 5 to 85
+// degrees north, 4096 x 2048 pixels (as large as every graphics card takes).
+const EARTH_DETAIL = 'earth/america.jpg';
+const DETAIL = { west: -170, east: -40, south: 5, north: 85, width: 4096 };
 
 const DOT_PITCH = 5; // CSS pixels between neighbouring halftone dots
 
@@ -82,6 +106,10 @@ const float CAMERA = 7.0;  // the camera's distance from the centre of the spher
 const float PI = 3.14159265;
 const float EARTH_TEXELS = ${EARTH_PHOTO_WIDTH.toFixed(1)}; // the photograph's width in pixels
 const vec3 AIR = vec3(0.4, 0.65, 1.0); // the colour of the sky, seen from space
+// Where the sharper picture lies in the whole one (west, north, east, south, as fractions of its
+// width and height), and its own pixels across a radian of longitude.
+const vec4 DETAIL = vec4(${(DETAIL.west + 180) / 360}, ${(90 - DETAIL.north) / 180}, ${(DETAIL.east + 180) / 360}, ${(90 - DETAIL.south) / 180});
+const float DETAIL_TEXELS = ${(DETAIL.width / (((DETAIL.east - DETAIL.west) * Math.PI) / 180)).toFixed(3)};
 
 uniform vec2 size;         // device pixels
 uniform float pitch;       // device pixels between dots
@@ -90,10 +118,15 @@ uniform vec3 ink0, ink1, ink2, ink3, accent;
 uniform vec3 ball;         // centre x, y (device pixels, from the bottom left), and pixels per sphere radius
 uniform float ballShow;
 uniform float globeShow;
+uniform float globeFlat;   // 0..1: the globe lit evenly, as a map, rather than by its sun
+uniform vec4 window;       // where the ball shows through: middle x, y (device pixels, from the bottom left), half width, half height
+uniform vec2 windowCorner; // the radius of the window's corners (device pixels), and 1 if there is a window at all
 uniform mat3 toGlobe;      // from the world to the globe's own frame (north is +y)
 uniform sampler2D earthPhoto; // the Earth's colours, by longitude and latitude (west to east, north to south)
 uniform sampler2D earthNight; // its city lights (red), and where there is water (green), the same way round
 uniform float earthShow;   // 0..1: the photograph fading in once it has loaded
+uniform sampler2D earthDetail; // the sharper picture of one region (see DETAIL)
+uniform float detailShow;  // 0..1: it fading in once it has loaded
 uniform vec2 light;
 uniform vec2 pointer;      // device pixels, from the bottom left
 uniform float lamp;        // 0..1: how much the map is lit from the pointer rather than from the ball's side
@@ -183,6 +216,23 @@ vec3 earthUnder(vec2 at) {
   float lights = night.r;
   float water = night.g;
 
+  // Within the sharper picture's bounds, that instead (with a soft edge where they meet). There
+  // the water is told by its colour - blue well above red and green - since the mask of water
+  // is too coarse to follow its coasts.
+  vec2 inDetail = (where - DETAIL.xy) / (DETAIL.zw - DETAIL.xy);
+  vec2 edges = min(inDetail, 1.0 - inDetail);
+  float useDetail = detailShow * smoothstep(0.0, 0.02, min(edges.x, edges.y));
+  if (useDetail > 0.0) {
+#ifdef CHOSEN_BLUR
+    float detailLod = log2(max(DETAIL_TEXELS / ball.z / max(n.z, 0.15), 1.0));
+    vec3 sharp = texture2DLodEXT(earthDetail, inDetail, detailLod).rgb;
+#else
+    vec3 sharp = texture2D(earthDetail, inDetail).rgb;
+#endif
+    photo = mix(photo, sharp, useDetail);
+    water = mix(water, smoothstep(0.03, 0.12, sharp.b - max(sharp.r, sharp.g)), useDetail);
+  }
+
   // Graded, as a modern photograph would be: the land a little less saturated, with a gentle
   // curve that deepens its darks; and the sea a little darker and cooler, so that the land
   // stands out from it while the shallows along the coasts still show.
@@ -195,15 +245,17 @@ vec3 earthUnder(vec2 at) {
   // a soft edge between day and night, then darkness.
   vec3 sun = globeSun();
   float facing = dot(n, sun);
-  float day = smoothstep(-0.1, 0.25, facing);
-  vec3 colour = photo * (0.015 + 1.35 * day * (0.3 + 0.7 * max(facing, 0.0)));
+  // As a map, it is daylight everywhere, and evenly lit.
+  float day = mix(smoothstep(-0.1, 0.25, facing), 1.0, globeFlat);
+  float lit = mix(0.3 + 0.7 * max(facing, 0.0), 0.8, globeFlat);
+  vec3 colour = photo * (0.015 + 1.35 * day * lit);
 
   // At night, the cities: warm, and only where the sun has set.
-  colour += (1.0 - smoothstep(-0.2, 0.05, facing)) * pow(lights, 1.2) * vec3(1.0, 0.72, 0.4) * 2.2;
+  colour += (1.0 - globeFlat) * (1.0 - smoothstep(-0.2, 0.05, facing)) * pow(lights, 1.2) * vec3(1.0, 0.72, 0.4) * 2.2;
 
   // The air, seen edge-on near the rim: a thin blue haze, bright on the day side.
   float edgeOn = pow(1.0 - max(n.z, 0.0), 3.0);
-  colour = mix(colour, AIR * day, 0.6 * edgeOn);
+  colour = mix(colour, AIR * day, 0.6 * edgeOn * (1.0 - globeFlat));
   return colour;
 }
 
@@ -313,6 +365,12 @@ void main() {
   vec2 s = (pixel - ball.xy) / ball.z;
   float outline = CAMERA / sqrt(CAMERA * CAMERA - 1.0);
   float onBall = (1.0 - smoothstep(outline - 1.5 / ball.z, outline, length(s))) * ballShow;
+  if (windowCorner.y > 0.5) {
+    // Zoomed in, the ball shows only through its window (the distance to a rounded rectangle).
+    vec2 q = abs(pixel - window.xy) - window.zw + windowCorner.x;
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - windowCorner.x;
+    onBall *= 1.0 - smoothstep(-0.75, 0.75, d);
+  }
   vec3 ray = normalize(vec3(s, -CAMERA));
   float b = CAMERA * ray.z;
   float t0 = -b - sqrt(max(0.0, b * b - CAMERA * CAMERA + 1.0));
@@ -344,11 +402,12 @@ void main() {
   // of the map behind it, and its coarse dots blurred the coastlines.)
   float photoShow = globeShow * earthShow * onBall;
   if (globeShow > 0.0) {
-    // Just beyond its edge, a faint glow of air, brighter on the sunlit side.
+    // Just beyond its edge, a faint glow of air, brighter on the sunlit side (and none on the map,
+    // where the ball, zoomed in, reaches past the screen).
     float beyond = max(length(s) - outline, 0.0);
     vec3 edge = vec3(s / max(length(s), 1e-6), 0.0);
     float sunlit = smoothstep(-0.3, 0.5, dot(edge, globeSun()));
-    float glow = exp(-beyond * 22.0) * (0.05 + 0.95 * sunlit) * globeShow * earthShow * ballShow;
+    float glow = exp(-beyond * 22.0) * (0.05 + 0.95 * sunlit) * globeShow * earthShow * ballShow * (1.0 - smoothstep(0.0, 0.12, globeFlat));
     colour = mix(colour, AIR, 0.4 * glow);
     // (The globe is worked out only where it shows, not for the whole screen.)
     if (photoShow > 0.0) colour = mix(colour, earthUnder(pixel), photoShow);
@@ -409,6 +468,9 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
     ball: uniform('ball'),
     ballShow: uniform('ballShow'),
     globeShow: uniform('globeShow'),
+    globeFlat: uniform('globeFlat'),
+    window: uniform('window'),
+    windowCorner: uniform('windowCorner'),
     toGlobe: uniform('toGlobe'),
     light: uniform('light'),
     pointer: uniform('pointer'),
@@ -422,6 +484,8 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
   gl.uniform1i(uniform('earthPhoto'), 0);
   gl.uniform1i(uniform('terrain'), 1);
   gl.uniform1i(uniform('earthNight'), 2);
+  gl.uniform1i(uniform('earthDetail'), 3);
+  const detailShowAt = uniform('detailShow');
   gl.uniform3f(uniform('mapSize'), TERRAIN.width, TERRAIN.height, TERRAIN.texel);
 
   // Both pictures arrive as images, after the page is up, and each fades in once it is there.
@@ -466,12 +530,25 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
   const dayShown = load(0, EARTH_DAY, earthMap);
   const nightShown = load(2, EARTH_NIGHT_WATER, earthMap);
   const earthShown = () => Math.min(dayShown(), nightShown()); // (the globe waits for both)
+  // The sharp map: loaded only when first wanted, and kept to its own bounds.
+  let detailShown: (() => number) | null = null;
+  const loadDetail = () =>
+    load(3, EARTH_DETAIL, (image) => {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, image);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    });
 
   return ({ width, height, pixelRatio, time, plate, ball, globe, light, pointer, lamp, stage, map, sky }) => {
     now = time;
     const mapShow = mapShown();
     gl.uniform1f(at.terrainShow, mapShow);
     gl.uniform1f(at.earthShow, earthShown());
+    if (globe.detail && !detailShown) detailShown = loadDetail();
+    gl.uniform1f(detailShowAt, detailShown ? detailShown() : 0);
     const metres = map.metresPerPixel / pixelRatio;
     gl.uniform4f(at.map, map.x, map.y, Math.cos(map.angle) * metres, Math.sin(map.angle) * metres);
     const w = Math.round(width * pixelRatio);
@@ -491,6 +568,14 @@ export function createBackdrop(canvas: HTMLCanvasElement): Backdrop | null {
     gl.uniform3f(at.ball, ball.x * pixelRatio, h - ball.y * pixelRatio, Math.max(1, ball.scale * pixelRatio));
     gl.uniform1f(at.ballShow, ball.show);
     gl.uniform1f(at.globeShow, globe.show);
+    gl.uniform1f(at.globeFlat, globe.flat);
+    const win = globe.window;
+    if (win) {
+      gl.uniform4f(at.window, win.x * pixelRatio, h - win.y * pixelRatio, win.halfWidth * pixelRatio, win.halfHeight * pixelRatio);
+      gl.uniform2f(at.windowCorner, win.corner * pixelRatio, 1);
+    } else {
+      gl.uniform2f(at.windowCorner, 0, 0);
+    }
     // GLSL reads matrices column by column, so handing it our row-by-row turn from the globe's
     // frame to the world gives it the transpose: the turn from the world to the globe's frame.
     gl.uniformMatrix3fv(at.toGlobe, false, globe.turn);

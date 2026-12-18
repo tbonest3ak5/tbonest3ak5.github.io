@@ -282,8 +282,8 @@ body:not([data-chapter='graph']) #modes {
 }
 
 /* --- The scene word -------------------------------------------------------------------------- */
-/* One word, PHOTOGRAPHS, for both scenes: in the graph scene only its GRAPHS is lit (bold, with
-   an accent rule beneath); in the photo scene, all of it. Pressing it moves to the other scene.
+/* One word, PHOTOGRAPHS, for both scenes: in the photo scene only its PHOTO is lit (bold, with
+   an accent rule beneath); in the graph scene, only its GRAPHS. Pressing it moves to the other scene.
    (The type is monospaced, so the word does not shift as its weight changes.) */
 
 #chapters {
@@ -315,14 +315,15 @@ body:not([data-chapter='graph']) #modes {
 }
 
 body[data-chapter='graph'] #chapters .graphs,
-body[data-chapter='photos'] #chapters span {
+body[data-chapter='photos'] #chapters .photo,
+body[data-chapter='map'] #chapters .photo {
   opacity: 1;
   font-weight: 700;
 }
 
-/* The rule beneath: under GRAPHS in the graph scene, and drawn out leftwards under the whole word
-   in the photo scene (and back). The type is monospaced, so PHOTO is five equal steps wide; the
-   rule stops short of the spacing after the last letter. */
+/* The rule beneath: under GRAPHS in the graph scene, and slid across under PHOTO in the photo
+   scene. The type is monospaced, so PHOTO is five equal steps wide and GRAPHS six; the rule stops
+   short of the spacing after the last letter. */
 #chapters button::after {
   content: '';
   position: absolute;
@@ -331,11 +332,15 @@ body[data-chapter='photos'] #chapters span {
   right: 0.22em;
   height: 1px;
   background: var(--glow, var(--accent)); /* behind the photographs, the colour of the light on the map */
-  transition: left 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+  transition:
+    left 0.7s cubic-bezier(0.65, 0, 0.35, 1),
+    right 0.7s cubic-bezier(0.65, 0, 0.35, 1);
 }
 
-body[data-chapter='photos'] #chapters button::after {
+body[data-chapter='photos'] #chapters button::after,
+body[data-chapter='map'] #chapters button::after {
   left: 0;
+  right: calc(6 * (1ch + 0.22em) + 0.22em);
 }
 
 /* On a wide screen the right-hand side is for the pictures: the scene word, and under it the
@@ -356,18 +361,31 @@ body[data-chapter='photos'] #chapters button::after {
   margin-right: 12px;
 }
 
-/* The arrow under the index of views (on a wide screen; on a phone the scenes are swiped across).
-   It drifts gently up and down, and turns over to point back up from the photographs. The index
-   is five lines of 22.5px (6px above and below each 10.5px line), under the scene word. */
-#turn {
+/* The arrows under the index of views (on a wide screen; on a phone the scenes are swiped
+   across), each drifting gently along the way it points: up the page towards the map, and
+   down it towards the graphs. The map has only the arrow down, the graphs only the arrow up, and
+   the globe, between them, both. The index is five lines of 22.5px (6px above and below each
+   10.5px line), under the scene word. */
+#turns {
   display: none;
 }
 
-.wide #turn {
-  display: block;
+.wide #turns {
+  display: flex;
+  gap: 2px;
   position: fixed;
   right: calc(var(--edge) - 4px);
   top: calc(var(--edge) + 34px + 5 * 22.5px + 14px);
+  transition: top 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+/* With the photographs the index is put away, so the arrows come up to sit under the word. */
+body.wide[data-chapter='photos'] #turns,
+body.wide[data-chapter='map'] #turns {
+  top: calc(var(--edge) + 38px);
+}
+
+#turns button {
   padding: 4px;
   border: 0;
   background: none;
@@ -375,22 +393,20 @@ body[data-chapter='photos'] #chapters button::after {
   opacity: 0.6;
   cursor: pointer;
   outline: none;
-  transition:
-    opacity 0.35s ease,
-    top 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+  transition: opacity 0.35s ease;
 }
 
-/* In the photo scene the index is put away, so the arrow comes up to sit under the word. */
-body.wide[data-chapter='photos'] #turn {
-  top: calc(var(--edge) + 38px);
-}
-
-.wide #turn:hover,
-.wide #turn:focus-visible {
+#turns button:hover,
+#turns button:focus-visible {
   opacity: 1;
 }
 
-#turn svg {
+body[data-chapter='map'] #up,
+body[data-chapter='graph'] #down {
+  display: none;
+}
+
+#turns svg {
   display: block;
   width: 16px;
   height: 32px;
@@ -398,10 +414,9 @@ body.wide[data-chapter='photos'] #turn {
   stroke: currentColor;
   stroke-width: 1.6;
   animation: drift 2.8s ease-in-out infinite;
-  transition: rotate 0.7s cubic-bezier(0.65, 0, 0.35, 1);
 }
 
-body[data-chapter='photos'] #turn svg {
+#up svg {
   rotate: 180deg;
 }
 
@@ -416,7 +431,7 @@ body[data-chapter='photos'] #turn svg {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #turn svg {
+  #turns svg {
     animation: none;
   }
 }
@@ -442,6 +457,18 @@ body[data-chapter='photos'] #turn svg {
   left: auto;
   right: var(--edge);
   text-align: right;
+  font-size: 10.5px;
+}
+
+/* The one link in it, the credit for the globe's night lights and seas, goes to their licence. */
+.legend a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.legend a:hover {
+  text-decoration: underline 1px;
+  text-underline-offset: 3px;
 }
 
 /* A date stays on one line, even when the line before it wraps. */
@@ -579,4 +606,64 @@ body:not(.wide) .logo {
 /* (On a phone the index shares its line with the scene word, so its rule is kept short.) */
 body:not(.wide) #modes li.current::after {
   width: 16px;
+}
+
+/* --- A photograph, large ------------------------------------------------------------------------ */
+/* Opened by pressing a preview on the globe or the map (see lightbox.ts): the page dims, and the
+   picture fades in once it has loaded, in a hairline frame like the previews', with its place
+   set small beneath it. Pressing anywhere closes it. */
+
+#lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: var(--edge);
+  background: rgb(from var(--ink0) r g b / 0.86);
+  opacity: 0;
+  cursor: zoom-out;
+  outline: none;
+  transition: opacity 0.3s ease;
+}
+
+#lightbox[hidden] {
+  display: none;
+}
+
+#lightbox.open {
+  opacity: 1;
+}
+
+#lightbox figure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  margin: 0;
+  opacity: 0;
+  translate: 0 6px;
+  transition:
+    opacity 0.4s ease,
+    translate 0.4s ease;
+}
+
+#lightbox.loaded figure {
+  opacity: 1;
+  translate: 0 0;
+}
+
+#lightbox img {
+  display: block;
+  max-width: min(100%, 1600px);
+  max-height: calc(100dvh - 2 * var(--edge) - 40px);
+  outline: 1px solid rgb(from var(--line) r g b / 0.4);
+  outline-offset: 5px;
+}
+
+#lightbox figcaption {
+  font: var(--small);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  opacity: 0.8;
 }

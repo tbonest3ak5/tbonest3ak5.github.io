@@ -1,7 +1,8 @@
 // The animation loop.
 //
-// The page has two scenes, and scrolling (or swiping, or the arrow keys) moves between them:
-// the graph, and the globe of photographs. Both live on the same ball.
+// The page has three scenes, one above another, and scrolling (or swiping, or the arrow keys)
+// moves between them: a map of one region of the globe at the top, the globe of photographs in
+// the middle, which the page opens on, and below it the graph. All live on the same ball.
 //
 // The graph is shown five ways, named by the labels in the corner, and one cycle visits them
 // all, returning to the plain spinning sphere in between:
@@ -33,8 +34,17 @@
 //
 //   toGlobe      the graph fades away and the ball, still turning, becomes a globe: the axis it
 //                turns about becomes the globe's, its land appears, and a pin rises at each photograph
-//   globe        the globe turns, with a small preview beside each pin that faces us
+//   globe        the globe turns, with a preview beside each major place's pin that faces us
 //   fromGlobe    back to the graph
+//
+// The map:
+//
+//   toMap        the spin coasts to a stop as the globe turns the region to face us, north up,
+//                then zooms in until the region fills the stage, seen through a window that
+//                opens from the globe's round outline into the map's plate; the region's own
+//                pins rise as the globe's major ones sink
+//   map          the map holds still, with a preview for each of its pins
+//   fromMap      back out to the turning globe (and on to the graph, if that is where we are going)
 //
 // Each view is printed in its own plate of inks (plates.ts), and the page fades from one plate
 // to the next as the views change.
@@ -47,8 +57,9 @@ import { dualEdge } from './dual';
 import { fourColour } from './colouring';
 import { type Layout, layOut } from './layout';
 import { type Scene, draw } from './render';
-import { type GlobeLayer, PHOTOS, drawGlobe } from './globe';
-import { createBackdrop } from './backdrop';
+import { type GlobeLayer, MAP_PREVIEW, PHOTOS, drawGlobe, facingRegion, globeLayer, onGlobe, previewFit } from './globe';
+import { type Window, createBackdrop } from './backdrop';
+import { openPhoto, photoOpen } from './lightbox';
 import { spanningTree } from './tree';
 import { drawSummits, mapViewAt } from './terrain';
 import { inMinutes, onEarth } from './coordinates';
@@ -63,8 +74,10 @@ type Phase =
   | 'sphere' | 'choose' | 'unfold' | 'planar' | 'fold'
   | 'toDual' | 'dual' | 'fromDual' | 'toColours' | 'colours' | 'fromColours'
   | 'toTree' | 'tree' | 'fromTree'
-  | 'toGlobe' | 'globe' | 'fromGlobe';
-type Chapter = 'graph' | 'photos';
+  | 'toGlobe' | 'globe' | 'fromGlobe'
+  | 'toMap' | 'map' | 'fromMap';
+type Chapter = 'graph' | 'photos' | 'map';
+const CHAPTERS: Chapter[] = ['map', 'photos', 'graph']; // top to bottom
 
 const CYCLE: Phase[] = [
   'sphere', 'choose', 'unfold', 'planar', 'fold',
@@ -78,6 +91,7 @@ const SECONDS: Record<Phase, number> = {
   toColours: 3, colours: 7, fromColours: 2.6,
   toTree: 7, tree: 6, fromTree: 2.6,
   toGlobe: 2.8, globe: Infinity, fromGlobe: 2.2,
+  toMap: 1.6, map: Infinity, fromMap: 1.2,
 };
 /** Which view each phase belongs to: it lights that label and sets the plate. */
 const MODE: Record<Phase, Mode> = {
@@ -86,6 +100,7 @@ const MODE: Record<Phase, Mode> = {
   toColours: 'colours', colours: 'colours', fromColours: 'sphere',
   toTree: 'tree', tree: 'tree', fromTree: 'sphere',
   toGlobe: 'globe', globe: 'globe', fromGlobe: 'sphere',
+  toMap: 'globe', map: 'globe', fromMap: 'globe',
 };
 
 // A globe on a tilted stand: leaning a little to the side, and with its north pole tipped about
@@ -136,11 +151,24 @@ const scene: Scene = {
   dual: null,
   colours: null,
   tree: null,
-  fade: 1,
+  fade: 0, // the page opens on the globe
 };
 // The spanning tree's edges, shortest first (the order they are taken in), while it shows.
 let treeOrder: number[] = [];
-const globe: GlobeLayer = { show: 0, rise: new Float32Array(PHOTOS.length), frame: IDENTITY, previews: [] };
+const globe: GlobeLayer = globeLayer(PHOTOS.length, IDENTITY);
+// Which pins are up (per photo, 0..1): every one on the globe, the region's on its map.
+const pinned = new Float32Array(PHOTOS.length).fill(1);
+const PIN_SECONDS = 0.45; // for a pin to rise or sink as the globe and the map trade places
+const ZOOM_SECONDS = 1.15; // for the globe to zoom into the map, or back out
+const GROW_SECONDS = 0.18; // for a preview to grow when hovered over, or shrink back
+let zooming = 0; // 0..1: how far it has zoomed in, before easing (globe.map is this, eased)
+// The turn into the map: on top of the coasting spin, whatever takes the globe from where the
+// spin would leave it to facing the region (see enter and mapTurning).
+let mapTurn: { from: Mat3; speed: number; axis: Vec3; angle: number } = { from: IDENTITY, speed: 0, axis: [1, 0, 0], angle: 0 };
+// The turn back out of it: the map left the globe's north pointing wherever suited the region, so
+// as the spin gets up to speed again the globe is stood back up on its stand - its north tipped
+// back onto the axis it spins about (see enter and righting).
+let upright: { from: Mat3; axis: Vec3; angle: number; spun: number } = { from: IDENTITY, axis: [1, 0, 0], angle: 0, spun: 0 };
 // Behind the photographs, the map is lit by a sun that rises and sets on a loop (see
 // backdrop.ts). The loop is a day with most of its time at either end of it, where the colour
 // is: a short night, a long dawn, a short day, and a long sunset. These are the moments it
@@ -208,7 +236,7 @@ window.addEventListener('resize', measureText);
 measureText();
 let wasWide: boolean | null = null;
 
-let chapter: Chapter = 'graph'; // the scene asked for
+let chapter: Chapter = 'photos'; // the scene asked for (the page opens on the globe)
 let step = 0; // where we are in the graph's cycle
 let phase: Phase = CYCLE[0];
 let clock = 0; // seconds since the phase began
@@ -325,6 +353,17 @@ function enter(next: Phase): void {
     const r = view.rot;
     const handed = r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6]) + r[2] * (r[3] * r[7] - r[4] * r[6]);
     if (handed < 0) globe.frame = multiply(globe.frame, [-1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  } else if (phase === 'toMap') {
+    const speed = SPIN_SPEED * ease(spinning);
+    const atRest = multiply(rotation(SPIN_AXIS, speed * SECONDS.toMap * coasted(1)), view.rot);
+    mapTurn = { from: view.rot, speed, ...axisAngle(multiply(facingMap(), transpose(atRest))) };
+    spinning = 0; // (and once back out, the spin gets up to speed again)
+  } else if (phase === 'map') {
+    view.rot = facingMap();
+  } else if (phase === 'fromMap') {
+    const north = transform(view.rot, transform(globe.frame, [0, 1, 0])); // where the globe's north points now
+    const axis = cross(north, SPIN_AXIS);
+    upright = { from: view.rot, axis: Math.hypot(...axis) > 1e-6 ? normalize(axis) : [1, 0, 0], angle: angle(north, SPIN_AXIS), spun: 0 };
   }
 
   // A sweep starts from the point of the sphere nearest to us.
@@ -333,29 +372,64 @@ function enter(next: Phase): void {
 
 /** What comes after the current phase. */
 function nextPhase(): void {
-  if (phase === 'toGlobe') return enter('globe');
+  if (phase === 'toGlobe') return enter(chapter === 'map' ? 'toMap' : 'globe');
+  if (phase === 'toMap') return enter('map');
+  if (phase === 'fromMap') view.rot = righting(1); // (exactly upright, to spin true from here on)
+  if (phase === 'fromMap') return enter(chapter === 'graph' ? 'fromGlobe' : chapter === 'map' ? 'toMap' : 'globe');
   if (phase === 'fromGlobe' || (phase === 'fold' && chapter === 'graph' && CYCLE[step] !== 'fold')) {
     step = 0;
     return enter('sphere');
   }
-  if (phase === 'fold' && chapter === 'photos') return enter('toGlobe');
+  if (phase === 'fold' && chapter !== 'graph') return enter('toGlobe');
   step = (step + 1) % CYCLE.length;
   enter(CYCLE[step]);
 }
 
-/** Move to the other scene, from wherever we are. */
+const ON_GLOBE: Phase[] = ['toGlobe', 'globe', 'toMap', 'map', 'fromMap'];
+
+/** Move to another scene, from wherever we are. */
 function goTo(next: Chapter): void {
   if (next === chapter) return;
   chapter = next;
   document.body.dataset.chapter = next;
-  sceneButton?.setAttribute('aria-pressed', String(next === 'photos')); // the word is lit in full for the photographs
-  if (next === 'photos') {
-    // An open drawing folds up first; the sphere then becomes the globe.
+  sceneButton?.setAttribute('aria-pressed', String(next !== 'graph'));
+  if (next === 'graph') {
+    // Out of the map first, then the globe becomes the graph again (see nextPhase).
+    if (phase === 'toMap' || phase === 'map') enter('fromMap');
+    else if (phase === 'toGlobe' || phase === 'globe') enter('fromGlobe');
+  } else if (!ON_GLOBE.includes(phase)) {
+    // An open drawing folds up first; the sphere then becomes the globe (and, for the map, zooms in).
     if (phase === 'unfold' || phase === 'planar') enter('fold');
-    else if (phase !== 'fold' && phase !== 'toGlobe' && phase !== 'globe') enter('toGlobe');
-  } else if (phase === 'toGlobe' || phase === 'globe') {
-    enter('fromGlobe');
+    else if (phase !== 'fold') enter('toGlobe');
+  } else if (next === 'map' && (phase === 'globe' || phase === 'fromMap')) {
+    enter('toMap');
+  } else if (next === 'photos' && (phase === 'toMap' || phase === 'map')) {
+    enter('fromMap');
   }
+}
+
+/** One scene up (-1) or down (1). */
+function move(by: -1 | 1): void {
+  const at = CHAPTERS.indexOf(chapter) + by;
+  if (at >= 0 && at < CHAPTERS.length) goTo(CHAPTERS[at]);
+}
+
+/** Where the ball turns to for the map: its region facing us, north up. */
+const facingMap = (): Mat3 => multiply(facingRegion(globe.region), transpose(globe.frame));
+
+/** The globe's orientation a fraction t of the way through turning into the map. */
+function mapTurning(t: number): Mat3 {
+  const spun = multiply(rotation(SPIN_AXIS, mapTurn.speed * SECONDS.toMap * coasted(t)), mapTurn.from);
+  return multiply(rotation(mapTurn.axis, mapTurn.angle * ease(t)), spun);
+}
+
+/**
+ * The globe's orientation a fraction t of the way back out of the map: its north tipped back
+ * onto the axis it spins about, and then (so that north stays put) the spin so far.
+ */
+function righting(t: number): Mat3 {
+  const stood = multiply(rotation(upright.axis, upright.angle * ease(t)), upright.from);
+  return multiply(rotation(SPIN_AXIS, upright.spun), stood);
 }
 
 /**
@@ -463,6 +537,14 @@ function update(dt: number): void {
     if (settledFor > SETTLE_SECONDS) nextPhase();
   } else if (phase === 'fold') {
     view.unfold = foldFrom * (1 - ease(t));
+  } else if (phase === 'toMap') {
+    view.rot = mapTurning(t);
+  } else if (phase === 'map') {
+    // The map holds still.
+  } else if (phase === 'fromMap') {
+    spinning = Math.min(1, spinning + dt / SPIN_UP);
+    upright.spun += SPIN_SPEED * ease(spinning) * dt;
+    view.rot = righting(t);
   } else {
     // Everything else happens on the turning sphere (or globe).
     spinning = Math.min(1, spinning + dt / SPIN_UP);
@@ -470,10 +552,27 @@ function update(dt: number): void {
   }
 
   // The graph and the globe hand the ball over to each other: one fades out, then the other in.
-  const onGlobe = phase === 'toGlobe' || phase === 'globe';
+  const onGlobe = ON_GLOBE.includes(phase);
   scene.fade = clamp01(scene.fade + (onGlobe ? -dt / 0.9 : globe.show < 0.3 ? dt / 1.2 : 0));
   globe.show = clamp01(globe.show + (onGlobe ? (scene.fade < 0.4 ? dt / 1.4 : 0) : -dt / 0.8));
-  globe.rise.forEach((_, i) => (globe.rise[i] = smoothstep(0.45 + 0.04 * i, 0.75 + 0.04 * i, globe.show)));
+  // Into the map (once the turn is under way) and back out; and its previews, once it is still.
+  const zoomTo = phase === 'map' || (phase === 'toMap' && t > 0.12) ? 1 : 0;
+  zooming = zoomTo ? Math.min(1, zooming + dt / ZOOM_SECONDS) : Math.max(0, zooming - dt / ZOOM_SECONDS);
+  globe.map = zooming === 1 ? 1 : ease(zooming); // (exactly 1 once there: the map lays out its previews then)
+  const previewsTo = phase === 'map' && zooming === 1 ? 1 : 0;
+  globe.mapPreviews = previewsTo ? Math.min(1, globe.mapPreviews + dt / 0.35) : Math.max(0, globe.mapPreviews - dt / 0.2);
+  globe.grow.forEach((g, i) => {
+    globe.grow[i] = globe.hover === i ? Math.min(1, g + dt / GROW_SECONDS) : Math.max(0, g - dt / GROW_SECONDS);
+  });
+  // The pins rise one after another, in the order listed, the last just as the globe is fully
+  // in; and on the map, only its own pins stay up.
+  globe.rise.forEach((_, i) => {
+    const photo = PHOTOS[i];
+    const wanted = zooming > 0.5 ? photo.region === globe.region : true;
+    pinned[i] = wanted ? Math.min(1, pinned[i] + dt / PIN_SECONDS) : Math.max(0, pinned[i] - dt / PIN_SECONDS);
+    const start = 0.45 + (0.25 * i) / Math.max(1, PHOTOS.length - 1);
+    globe.rise[i] = smoothstep(start, start + 0.3, globe.show) * smoothstep(0, 1, pinned[i]);
+  });
   sky.show = clamp01(sky.show + (onGlobe ? dt / 2.5 : -dt / 1.5));
   if (sky.show > 0) sky.clock = (sky.clock + dt) % SKY_LOOP;
 
@@ -615,6 +714,7 @@ function render(): void {
   view.scale = (lerp(SPHERE_SIZE, FLAT_SIZE, view.unfold) * size) / reach(view.unfold, rim);
   view.cx = stage.x + stage.w / 2;
   view.cy = stage.y + stage.h / 2;
+  const mapWindow = globe.map > 0 ? zoomIntoMap(stage, width, height, size) : null;
 
   // The light on the ball leans a little towards the pointer.
   const lean = pointer.strength * 1.4;
@@ -629,7 +729,14 @@ function render(): void {
   const drawing = lerp(SPHERE_SIZE, FLAT_SIZE, view.unfold) * size;
   const frame = { circle: { x: view.cx, y: view.cy, radius: FLAT_SIZE * size * 1.2 }, boxes: textBoxes };
   const planning = { circle: { x: view.cx, y: view.cy, radius: SPHERE_SIZE * size * 1.25 }, boxes: textBoxes };
-  const avoid = { circle: { x: view.cx, y: view.cy, radius: drawing * 1.25 }, boxes: textBoxes };
+  // (The map's plate, when there is one, is kept clear too.)
+  const plateBox = mapWindow && {
+    x: mapWindow.x - mapWindow.halfWidth - 12,
+    y: mapWindow.y - mapWindow.halfHeight - 12,
+    width: 2 * mapWindow.halfWidth + 24,
+    height: 2 * mapWindow.halfHeight + 24,
+  };
+  const avoid = { circle: { x: view.cx, y: view.cy, radius: drawing * 1.25 }, boxes: plateBox ? [...textBoxes, plateBox] : textBoxes };
   const map = mapViewAt(time, width, height, frame, planning);
   showWhere(stage.wide ? inMinutes(...onEarth(map.x, map.y)) : null, time);
   const evening = skyAt(sky.clock);
@@ -642,7 +749,13 @@ function render(): void {
         time,
         plate: scene.plate,
         ball: { x: view.cx, y: view.cy, scale: view.scale, show: 1 - smoothstep(0, 0.3, view.unfold) },
-        globe: { show: globe.show, turn: multiply(view.rot, globe.frame) },
+        globe: {
+          show: globe.show,
+          turn: multiply(view.rot, globe.frame),
+          flat: globe.map,
+          window: mapWindow,
+          detail: chapter === 'map' || globe.map > 0,
+        },
         light,
         pointer: { x: pointer.x, y: pointer.y },
         lamp: pointer.strength,
@@ -658,7 +771,60 @@ function render(): void {
   drawSummits(ctx, map, width, height, scene.plate.line, scene.plate.inks[0], mapShow, avoid);
 
   if (scene.fade > 0) draw(ctx, scene, size);
-  if (globe.show > 0) drawGlobe(ctx, view, scene.plate, globe, Math.max(2.4, Math.min(3.8, size * 0.004)), light);
+  if (globe.show > 0) drawGlobe(ctx, view, scene.plate, globe, pinRadius(size), light, mapWindow);
+}
+
+/** The radius of a pin's head, for a stage whose shorter side is `size`. */
+const pinRadius = (size: number): number => Math.max(2.4, Math.min(3.8, size * 0.004));
+
+/**
+ * Zoom the view into the map, as far as globe.map says, and give the window it shows through.
+ *
+ * The map's plate fills the stage, short of the text around it. The zoom and the pan are what
+ * fit the region's pins, as they lie once the globe has turned to face it, into the middle of
+ * the plate, leaving its edges for their previews. The view zooms by equal steps in scale (so that it seems
+ * to move in at an even pace), and the window opens from the ball's outline into the plate.
+ */
+function zoomIntoMap(stage: ReturnType<typeof stageFor>, width: number, height: number, size: number): Window {
+  const m = globe.map;
+  const plate = stage.wide
+    ? { left: stage.x + 24, right: width - 96, top: 72, bottom: height - 88 }
+    : { left: 16, right: width - 16, top: stage.y, bottom: stage.y + stage.h };
+  const plateWidth = plate.right - plate.left;
+  const plateHeight = plate.bottom - plate.top;
+
+  // The region's pins on the turned globe, at the globe's own size, from its middle.
+  const facing = multiply(facingMap(), globe.frame);
+  const flat = { ...view, rot: facing, cx: 0, cy: 0 };
+  const spots = PHOTOS.filter((photo) => photo.region === globe.region).map((photo) => {
+    const at = transform(facing, onGlobe(photo.lat, photo.lon));
+    const zoom = (flat.scale * 7) / (7 - at[2]); // (the camera stands 7 radii away: see view.ts)
+    return [at[0] * zoom, -at[1] * zoom];
+  });
+  const [minX, maxX] = [Math.min(...spots.map((p) => p[0])), Math.max(...spots.map((p) => p[0]))];
+  const [minY, maxY] = [Math.min(...spots.map((p) => p[1])), Math.max(...spots.map((p) => p[1]))];
+  // Room for the previews down each side and along the bottom and top (see layOutMap in
+  // globe.ts), and for their leaders: no pin comes under them.
+  const fit = previewFit(pinRadius(size));
+  const room = stage.wide ? [2 * (MAP_PREVIEW.width * fit + 44), 2 * (MAP_PREVIEW.height * fit + 30)] : [2 * 40, 2 * 30];
+  const zoom = Math.max(
+    1,
+    Math.min((plateWidth - room[0]) / Math.max(maxX - minX, 1), (plateHeight - room[1]) / Math.max(maxY - minY, 1)),
+  );
+  const centre = [(plate.left + plate.right) / 2, (plate.top + plate.bottom) / 2];
+  const start = [view.cx, view.cy];
+  const end = [centre[0] - ((minX + maxX) / 2) * zoom, centre[1] - ((minY + maxY) / 2) * zoom];
+  const radius = (view.scale * 7) / Math.sqrt(48); // the ball's outline, before zooming in
+  view.scale *= zoom ** m;
+  view.cx = lerp(start[0], end[0], m);
+  view.cy = lerp(start[1], end[1], m);
+  return {
+    x: lerp(start[0], centre[0], m),
+    y: lerp(start[1], centre[1], m),
+    halfWidth: lerp(radius, plateWidth / 2, m),
+    halfHeight: lerp(radius, plateHeight / 2, m),
+    corner: lerp(radius, 2, m),
+  };
 }
 
 // The legend's coordinates. On a wide screen they follow the middle of the view as it flies -
@@ -701,15 +867,45 @@ function resize(pixelRatio: number): void {
 }
 
 // --- Input ---------------------------------------------------------------------------------------
-// The page itself does not scroll. Scrolling, swiping up or down, the arrow and page keys, and
-// the scene markers all move between the two scenes.
+// The page itself does not scroll. Scrolling, swiping across, the arrow and page keys, and the
+// scene markers all move between the scenes: up towards the map, down towards the graph.
 
 window.addEventListener('pointermove', (event) => {
   pointer.x = event.clientX;
   pointer.y = event.clientY;
   pointer.active = true;
+  if (event.pointerType === 'touch') return; // (a touch screen has no hovering: see the taps below)
+  const over = previewAt(event.clientX, event.clientY);
+  globe.hover = over ?? -1;
+  canvas.style.cursor = over === null ? '' : 'zoom-in';
 });
-document.documentElement.addEventListener('pointerleave', () => (pointer.active = false));
+
+/** The photograph whose preview is at a point of the page (the one drawn on top), if any. */
+function previewAt(x: number, y: number): number | null {
+  if (!ON_GLOBE.includes(phase) || globe.show < 0.5) return null;
+  for (let k = globe.previews.length - 1; k >= 0; k--) {
+    const box = globe.previews[k];
+    if (x >= box.x - 3 && x <= box.x + box.width + 3 && y >= box.y - 3 && y <= box.y + box.height + 3) return box.photo;
+  }
+  return null;
+}
+
+// Pressing a preview opens its photograph, large (see lightbox.ts). On a touch screen, where
+// there is no hovering to grow a preview first, the first tap grows it and the second opens it.
+let pressedBy = '';
+canvas.addEventListener('pointerdown', (event) => (pressedBy = event.pointerType));
+canvas.addEventListener('click', (event) => {
+  const photo = previewAt(event.clientX, event.clientY);
+  if (pressedBy === 'touch' && (photo === null || globe.grow[photo] < 0.9)) {
+    globe.hover = photo ?? -1;
+    return;
+  }
+  if (photo !== null) openPhoto(PHOTOS[photo]);
+});
+document.documentElement.addEventListener('pointerleave', () => {
+  pointer.active = false;
+  globe.hover = -1;
+});
 
 let scrolled = 0; // scrolling builds up until it is enough to move...
 let restUntil = 0; // ...and is then ignored for a moment, so one flick moves one scene
@@ -718,39 +914,45 @@ window.addEventListener(
   (event) => {
     if (onScrollingPanel(event)) return; // (on a short screen the text panel scrolls - see fit.ts)
     event.preventDefault();
+    if (photoOpen()) return; // (a photograph is open over the page)
     if (performance.now() < restUntil) return;
     scrolled += event.deltaY;
     if (Math.abs(scrolled) < 60) return;
-    goTo(scrolled > 0 ? 'photos' : 'graph');
+    // Scrolling up (a wheel rolled away from you) goes up the page, zooming in towards the map;
+    // scrolling down goes down, towards the graph.
+    move(scrolled > 0 ? 1 : -1);
     scrolled = 0;
-    restUntil = performance.now() + 900;
+    restUntil = performance.now() + 650;
   },
   { passive: false },
 );
 
 // On a touch screen, swiping up and down is for reading (the text panel scrolls, if it needs to),
-// so the scenes are changed by swiping across instead: right to left for the photographs, as if
-// turning to the next page, and back again for the graphs.
+// so the scenes are changed by swiping across instead: right to left to go on down the page (to
+// the graph), as if turning to the next page, and left to right to go back up (to the map).
 let touchStart: [number, number] = [0, 0];
 window.addEventListener('touchstart', (event) => {
   touchStart = [event.touches[0].clientX, event.touches[0].clientY];
 }, { passive: true });
 window.addEventListener('touchend', (event) => {
+  if (photoOpen()) return;
   const across = event.changedTouches[0].clientX - touchStart[0];
   const down = event.changedTouches[0].clientY - touchStart[1];
-  if (Math.abs(across) > 50 && Math.abs(across) > 2 * Math.abs(down)) goTo(across < 0 ? 'photos' : 'graph');
+  if (Math.abs(across) > 50 && Math.abs(across) > 2 * Math.abs(down)) move(across < 0 ? 1 : -1);
 });
 
 window.addEventListener('keydown', (event) => {
-  if (['ArrowDown', 'PageDown', 'ArrowRight'].includes(event.key)) goTo('photos');
-  if (['ArrowUp', 'PageUp', 'ArrowLeft'].includes(event.key)) goTo('graph');
+  if (photoOpen()) return;
+  if (['ArrowDown', 'PageDown', 'ArrowRight'].includes(event.key)) move(1);
+  if (['ArrowUp', 'PageUp', 'ArrowLeft'].includes(event.key)) move(-1);
 });
 
-// The scene word: pressing it moves to the other scene.
+// The scene word: pressing it moves between the graphs and the photographs...
 const sceneButton = document.querySelector<HTMLButtonElement>('#chapters button');
 sceneButton?.addEventListener('click', () => goTo(chapter === 'graph' ? 'photos' : 'graph'));
-// ...and so does the arrow under the index of views.
-document.querySelector('#turn')?.addEventListener('click', () => goTo(chapter === 'graph' ? 'photos' : 'graph'));
+// ...and the arrows go up and down the page.
+document.querySelector('#up')?.addEventListener('click', () => move(-1));
+document.querySelector('#down')?.addEventListener('click', () => move(1));
 
 // --- In development, the state can be poked at from the browser console --------------------------
 // debug.advance(2) runs the animation forward two seconds; debug.to('planar') runs it to the next
@@ -772,8 +974,9 @@ if (import.meta.env.DEV) {
 }
 
 document.body.dataset.chapter = chapter;
+sceneButton?.setAttribute('aria-pressed', 'true');
 const textPanel = document.querySelector<HTMLElement>('.panel');
 if (textPanel) keepInside(textPanel);
-enter(phase);
+enter('toGlobe'); // the page opens on the globe, fading in with its pins rising
 let lastFrame = performance.now();
 requestAnimationFrame(frame);
