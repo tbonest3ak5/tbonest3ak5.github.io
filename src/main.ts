@@ -262,7 +262,7 @@ const texts = [...document.querySelectorAll<HTMLElement>('.panel, #modes, #chapt
 // On a phone: the preview's width and the gap before it, as shares of the globe's radius (as they
 // look on a phone the size of an iPhone 14); how far the frame of names stands out from the globe,
 // and the room kept clear above and below it (CSS pixels).
-const PHONE = { preview: 1.42, gap: 0.26, frame: 24, clear: 10 };
+const PHONE = { preview: 1.6, gap: 0.26, frame: 24, clear: 10 };
 
 /**
  * On a phone, the room for the globe and its frame of names: the height of its middle, and the

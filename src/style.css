@@ -136,20 +136,36 @@ h1 {
     opacity 0.35s ease;
 }
 
-.entries a:hover .mark::before,
 .entries a:focus-visible .mark::before {
   opacity: 1;
 }
 
-.entries a:hover .logo,
+@media (hover: hover) {
+  .entries a:hover .mark::before {
+    opacity: 1;
+  }
+}
+
 .entries a:focus-visible .logo {
   color: var(--brand-fg);
   opacity: 1;
 }
 
-.entries a:hover .job,
+@media (hover: hover) {
+  .entries a:hover .logo {
+    color: var(--brand-fg);
+    opacity: 1;
+  }
+}
+
 .entries a:focus-visible .job {
   opacity: 0.9;
+}
+
+@media (hover: hover) {
+  .entries a:hover .job {
+    opacity: 0.9;
+  }
 }
 
 /* Waterloo's crest has three colours rather than one: printed in the ink it is the shield's
@@ -168,19 +184,34 @@ h1 {
   fill: transparent;
 }
 
-.entries a:hover .crest .field,
 .entries a:focus-visible .crest .field {
   fill: #ffd54f;
 }
 
-.entries a:hover .crest .lions,
+@media (hover: hover) {
+  .entries a:hover .crest .field {
+    fill: #ffd54f;
+  }
+}
+
 .entries a:focus-visible .crest .lions {
   fill: #ba0c2f;
 }
 
-.entries a:hover .crest .lines,
+@media (hover: hover) {
+  .entries a:hover .crest .lions {
+    fill: #ba0c2f;
+  }
+}
+
 .entries a:focus-visible .crest .lines {
   fill: #111111;
+}
+
+@media (hover: hover) {
+  .entries a:hover .crest .lines {
+    fill: #111111;
+  }
 }
 
 /* Keyboard focus also gets a quiet ring, so it is clear which row is reached. */
@@ -200,14 +231,6 @@ h1 {
   font-size: 13px;
   opacity: 1;
   color: var(--line);
-}
-
-/* On a touch screen there is no pointing at a row to bring its details up, so they are set a
-   little brighter to begin with (though not as bright as a row pointed at). */
-@media (hover: none) {
-  .job {
-    opacity: 0.8;
-  }
 }
 
 /* Where to find me: one quiet line of links under the introduction. */
@@ -237,10 +260,16 @@ h1 {
   opacity: 0.6;
 }
 
-.contact a:hover,
 .contact a:focus-visible {
   opacity: 1;
   text-decoration-color: var(--accent);
+}
+
+@media (hover: hover) {
+  .contact a:hover {
+    opacity: 1;
+    text-decoration-color: var(--accent);
+  }
 }
 
 /* --- The index of views ---------------------------------------------------------------------- */
@@ -323,9 +352,14 @@ body:not([data-chapter='graph']) #modes {
   transition: opacity 0.6s ease;
 }
 
-#chapters button:hover span,
 #chapters button:focus-visible span {
   opacity: 0.6;
+}
+
+@media (hover: hover) {
+  #chapters button:hover span {
+    opacity: 0.6;
+  }
 }
 
 body[data-chapter='graph'] #chapters .graphs,
@@ -411,9 +445,14 @@ body.wide[data-chapter='map'] #turns {
   transition: opacity 0.35s ease;
 }
 
-#turns button:hover,
 #turns button:focus-visible {
   opacity: 1;
+}
+
+@media (hover: hover) {
+  #turns button:hover {
+    opacity: 1;
+  }
 }
 
 body[data-chapter='map'] #up,
@@ -482,9 +521,11 @@ body[data-chapter='graph'] #down {
   text-decoration: none;
 }
 
-.legend a:hover {
-  text-decoration: underline 1px;
-  text-underline-offset: 3px;
+@media (hover: hover) {
+  .legend a:hover {
+    text-decoration: underline 1px;
+    text-underline-offset: 3px;
+  }
 }
 
 /* A date stays on one line, even when the line before it wraps. */
@@ -682,4 +723,30 @@ body:not(.wide) #modes li.current::after {
   letter-spacing: 0.16em;
   text-transform: uppercase;
   opacity: 0.8;
+}
+
+/* On a touch screen nothing can be pointed at (and a tap would leave a row looking pointed at
+   until the next), so nothing lights up there: instead all the text is set at the brightness a
+   row has when pointed at - only the name brighter still - and the marks stay in the page's ink.
+   (Last in the sheet, so that it wins over the rules it changes.) */
+@media (hover: none) {
+  h2,
+  .lede,
+  .job,
+  .contact a {
+    opacity: 0.8;
+  }
+
+  .logo {
+    opacity: 0.9;
+  }
+
+  .legend {
+    opacity: 0.55;
+  }
+
+  /* (The half of the scene word not on now, at the brightness it has pointed at.) */
+  #chapters span {
+    opacity: 0.6;
+  }
 }
