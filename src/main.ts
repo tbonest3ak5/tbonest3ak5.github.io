@@ -1,7 +1,7 @@
 // The animation loop.
 //
-// The page has three scenes, one above another, and scrolling (or swiping, or the arrow keys)
-// moves between them: a map of one region of the globe at the top, the globe of photographs in
+// The page has three scenes, one above another, and scrolling (or the arrow keys, or on a phone
+// the scene word) moves between them: a map of one region of the globe at the top, the globe of photographs in
 // the middle, which the page opens on, and below it the graph. All live on the same ball.
 //
 // The graph is shown five ways, named by the labels in the corner, and one cycle visits them
@@ -58,7 +58,7 @@ import { fourColour } from './colouring';
 import { type Layout, layOut } from './layout';
 import { type Scene, draw } from './render';
 import { type GlobeLayer, LENS_BOUNDS, PHOTOS, drawGlobe, facingPlace, globeLayer, onGlobe, pinHead } from './globe';
-import { DRUM_ROOM, drawDrum, inDrum, middleRow, nameAt, newDrum, roundDrum, rowFacing } from './names';
+import { type NamePath, DRUM_ROOM, drawDrum, drawNamesAlong, inDrum, middleRow, nameAt, newDrum, rollDrum, roundDrum, rowFacing, rowOf } from './names';
 import { type Window, createBackdrop } from './backdrop';
 import { openPhoto, photoOpen } from './lightbox';
 import { spanningTree } from './tree';
@@ -169,9 +169,18 @@ const PIN_SECONDS = 0.45; // for a pin to rise or sink as the globe and the map 
 const drum = newDrum();
 let drumSet = false; // whether it has been set to the globe yet (the first time, it does not turn there: it is there)
 let drumTouched = false; // on a touch screen, whether the last tap was on it (there is no pointer to rest on it)
-let drumDrag: { id: number; y: number; moved: number } | null = null; // the press rolling it round
+let drumDrag: { id: number; x: number; y: number; moved: number } | null = null; // the press rolling it round
 let drumDragged = false; // whether the press under way (or just over) has rolled it: then it is not a click
 let chosenBefore = -1; // the place chosen by name in the last frame
+// On a small screen there is no room for a preview beside every place, so the globe does not
+// spin: it holds still with one place turned towards us, and only that place's photograph shows
+// (see GlobeLayer.featured). Rolling the drum of names, or tapping one, turns it to another.
+let compact = false; // whether the page is laid out for a small screen (set as it is drawn)
+const focus = { photo: -1, speed: 0 }; // the place turned towards us (-1 until the globe first settles), and how fast it is turning there
+const FOCUS_SPEED = 0.9; // radians a second at most, turning from one place to another
+// (To try out: the names in a strip under the globe, rather than round a frame about it.)
+const NAMES_STRIP = new URLSearchParams(location.search).get('names') === 'strip';
+const feature = { photo: -1, show: 0 }; // the photograph shown, fading over to the focus's
 const LENS_REACH = (17 * Math.PI) / 180; // how far the map's lens sees from its middle to its rim, over the ground
 let lensWindow: Window | null = null; // the lens as last drawn
 let lensScale = 1; // CSS pixels to a radian of ground in the middle of it
@@ -249,6 +258,26 @@ const pointer = { x: 0, y: 0, strength: 0, active: false, touch: false };
 // and whenever the page switches between its wide and tall layouts (see render).
 type Box = { x: number; y: number; width: number; height: number };
 const texts = [...document.querySelectorAll<HTMLElement>('.panel, #modes, #chapters, .legend')];
+
+// On a phone: the preview's width and the gap before it, as shares of the globe's radius (as they
+// look on a phone the size of an iPhone 14); how far the frame of names stands out from the globe,
+// and the room kept clear above and below it (CSS pixels).
+const PHONE = { preview: 1.42, gap: 0.26, frame: 24, clear: 10 };
+
+/**
+ * On a phone, the room for the globe and its frame of names: the height of its middle, and the
+ * largest stage size (see SPHERE_SIZE) that still fits the frame between the scene word and the text.
+ */
+function phoneRoom(): { middle: number; size: number } {
+  // (From the text's boxes as last measured: see measureText.)
+  const word = textBoxes[texts.findIndex((element) => element.id === 'chapters')];
+  const panel = textBoxes[texts.findIndex((element) => element.classList.contains('panel'))];
+  const top = (word ? word.y + word.height : 0) + PHONE.clear;
+  const bottom = (panel ? panel.y : window.innerHeight * 0.35) - PHONE.clear;
+  const text = 6; // (half the height of a line of the names)
+  const ball = (bottom - top) / 2 - PHONE.frame - text;
+  return { middle: (top + bottom) / 2, size: (ball * reach(0, Math.PI)) / (SPHERE_SIZE * SPHERE_OUTLINE) };
+}
 let textBoxes: Box[] = [];
 const boxOf = (element: HTMLElement): Box => {
   const box = element.getBoundingClientRect();
@@ -465,7 +494,8 @@ function turnTowards(photo: number): number {
 function turnDrum(dt: number): void {
   const wanted = chapter === 'photos' && (phase === 'globe' || phase === 'toGlobe') && globe.show > 0.6;
   drum.show = clamp01(drum.show + (wanted ? dt / 0.9 : -dt / 0.25));
-  const overIt = pointer.touch ? drumTouched : pointer.active && inDrum(drum, pointer.x, pointer.y);
+  // (Holding still, the globe is held by a finger on the drum only while it is rolling it.)
+  const overIt = pointer.touch ? drumTouched && !holding() : pointer.active && inDrum(drum, pointer.x, pointer.y);
   drum.held = wanted && (overIt || drumDrag !== null);
   if (drum.held) {
     // The names move under a pointer that is resting on them: the one under it now is the one chosen
@@ -473,17 +503,51 @@ function turnDrum(dt: number): void {
     if (!pointer.touch) globe.hover = nameAt(drum, pointer.x, pointer.y) ?? globe.hover;
     else if (drumDrag) globe.hover = middleRow(drum.at);
   } else {
-    const turn = multiply(view.rot, globe.frame);
-    const facing = (Math.atan2(turn[6], turn[8]) * 180) / Math.PI; // the longitude nearest us
-    const behind = roundDrum(rowFacing(facing) - drum.at);
+    // The drum turns with the globe - or, holding still, to the place it is turned to.
+    const behind = roundDrum((holding() && focus.photo >= 0 ? rowOf(focus.photo) : rowFacing(facingLongitude())) - drum.at);
     drum.at += behind * (drumSet ? 1 - Math.exp(-dt * 5) : 1);
     drumSet = true;
   }
+  if (holding() && drum.held && globe.hover >= 0) {
+    focus.photo = globe.hover;
+    focus.speed = 0;
+  }
   // The ring round the chosen place's pin fades in afresh for each place.
-  const chosen = drum.held ? globe.hover : -1;
+  const chosen = holding() ? focus.photo : drum.held ? globe.hover : -1;
   drum.line = chosen === chosenBefore ? Math.min(1, drum.line + dt / 0.35) : 0;
   chosenBefore = chosen;
-  globe.named = chosen;
+  globe.named = holding() ? -1 : chosen;
+}
+
+/** The longitude nearest us on the globe, in degrees. */
+function facingLongitude(): number {
+  const turn = multiply(view.rot, globe.frame);
+  return (Math.atan2(turn[6], turn[8]) * 180) / Math.PI;
+}
+
+/** Whether the globe is holding still with one place towards us, rather than spinning (see focus)... */
+const resting = (): boolean => compact && chapter === 'photos' && (phase === 'globe' || phase === 'toGlobe');
+/** ...and its names are there to choose from. */
+const holding = (): boolean => resting() && drum.show > 0.6;
+/** The place the page opens on, turned towards us. */
+const OPENING = Math.max(0, PHOTOS.findIndex((photo) => photo.file === 'toronto-1'));
+let opened = false; // whether the globe has yet come to rest anywhere (the first time, it is at OPENING)
+
+/** Turn the globe round to the place in focus, and hold it there. */
+function turnToFocus(dt: number): void {
+  if (focus.photo < 0) {
+    // Taking over from the spin, at the spin's own speed: it comes to rest at the next place it
+    // was turning towards (or, as the page opens, stays at the place it opens on).
+    focus.speed = SPIN_SPEED * ease(spinning);
+    const ahead = (photo: number) => (turnTowards(photo) + 2 * Math.PI) % (2 * Math.PI);
+    focus.photo = opened ? PHOTOS.reduce((best, _, i) => (ahead(i) < ahead(best) ? i : best), 0) : OPENING;
+    opened = true;
+  }
+  spinning = 0; // (and once it lets go, the spin gets up to speed again)
+  const away = turnTowards(focus.photo);
+  const wanted = Math.sign(away) * Math.min(FOCUS_SPEED, 2.2 * Math.abs(away));
+  focus.speed += (wanted - focus.speed) * (1 - Math.exp(-dt * 3));
+  view.rot = multiply(rotation(SPIN_AXIS, focus.speed * dt), view.rot);
 }
 
 /** Where the ball turns to for the map: the place in the middle of the lens facing us, north up. */
@@ -628,13 +692,23 @@ function update(dt: number): void {
     // Everything else happens on the turning sphere (or globe).
     // (While the drum of names is held, the spin coasts to a stop, and the globe turns - about
     // the same axis, as ever - to bring the place chosen there round to the front.)
-    spinning = drum.held ? Math.max(0, spinning - dt / 0.5) : Math.min(1, spinning + dt / SPIN_UP);
-    view.rot = multiply(rotation(SPIN_AXIS, SPIN_SPEED * ease(spinning) * dt), view.rot);
+    if (resting() && !drum.held) turnToFocus(dt);
+    else {
+      if (!resting()) focus.photo = -1; // (next time, it comes to rest from the spin afresh)
+      spinning = drum.held ? Math.max(0, spinning - dt / 0.5) : Math.min(1, spinning + dt / SPIN_UP);
+      view.rot = multiply(rotation(SPIN_AXIS, SPIN_SPEED * ease(spinning) * dt), view.rot);
+    }
     if (drum.held && globe.hover >= 0) {
       view.rot = multiply(rotation(SPIN_AXIS, turnTowards(globe.hover) * (1 - Math.exp(-dt * 4.5))), view.rot);
     }
   }
   turnDrum(dt);
+  // The one preview on a small screen fades out, and back in as the next place's.
+  const featuring = holding() ? focus.photo : -1;
+  if (feature.photo !== featuring) {
+    feature.show = Math.max(0, feature.show - dt / 0.2);
+    if (feature.show === 0) feature.photo = featuring;
+  } else feature.show = Math.min(1, feature.show + dt / 0.35);
 
   // The graph and the globe hand the ball over to each other: one fades out, then the other in.
   const onGlobe = ON_GLOBE.includes(phase);
@@ -727,7 +801,8 @@ function update(dt: number): void {
 
   const target = MODE[phase] === 'colours' && colourings % 2 === 0 ? COLOURS_RED : PLATES[MODE[phase]];
   blendTowards(scene.plate, target, 1 - Math.exp(-dt / PLATE_SECONDS));
-  pointer.strength += ((pointer.active ? 1 : 0) - pointer.strength) * Math.min(1, dt * 3);
+  // (A finger is not a lamp held over the page: on a touch screen the light stays where it is.)
+  pointer.strength += ((pointer.active && !pointer.touch ? 1 : 0) - pointer.strength) * Math.min(1, dt * 3);
   workAhead();
 }
 
@@ -792,13 +867,17 @@ function render(): void {
     wasWide = stage.wide;
     measureText(); // the text has just moved
   }
-  const size = Math.min(stage.w, stage.h);
+  compact = !stage.wide;
+  // On a phone the globe, and the frame of names round it, stand in the room between the scene
+  // word at the top and the text below - and the globe is made smaller if they would not fit.
+  const room = compact ? phoneRoom() : null;
+  const size = room ? Math.min(stage.w, stage.h, room.size) : Math.min(stage.w, stage.h);
 
   // Keep the surface in frame: it reaches out to pi on the sphere, to the outer face once flat.
   const rim = lerp(Math.PI, layout ? layout.radius : Math.PI, view.unfold);
   view.scale = (lerp(SPHERE_SIZE, FLAT_SIZE, view.unfold) * size) / reach(view.unfold, rim);
   view.cx = stage.x + stage.w / 2;
-  view.cy = stage.y + stage.h / 2;
+  view.cy = room ? room.middle : stage.y + stage.h / 2;
   // The ball stands aside - as far as it can - to leave the drum of names its room beside the
   // globe; and it stands there as the graph's sphere too, so that it does not move when one
   // becomes the other. (Unfolded, the drawing is wider, and has less room to give.)
@@ -806,9 +885,19 @@ function render(): void {
   const drumRight = width - (stage.wide ? 44 : 20);
   const short = (stage.wide ? DRUM_ROOM.wide : DRUM_ROOM.narrow) - (drumRight - (view.cx + ball + 20));
   const spare = view.cx - Math.max(ball, lerp(SPHERE_SIZE, FLAT_SIZE, view.unfold) * size) - (stage.wide ? stage.x + lerp(8, 44, view.unfold) : 14);
-  view.cx -= Math.max(0, Math.min(short, spare));
+  // On a phone the names run under the globe instead, and the one preview stands beside it, on
+  // the right: the globe and the preview are centred across the page together.
+  // (Both in proportion to the globe, so that they look the same on every phone.)
+  const previewWidth = ball * PHONE.preview;
+  const previewGap = ball * PHONE.gap;
+  if (compact) view.cx = Math.max((width - (2 * ball + previewGap + previewWidth)) / 2 + ball, Math.max(ball, lerp(SPHERE_SIZE, FLAT_SIZE, view.unfold) * size) + 14);
+  else view.cx -= Math.max(0, Math.min(short, spare));
   const mapWindow = globe.map > 0 ? zoomIntoMap(stage, width, height) : null;
   lensWindow = mapWindow;
+  if (compact) {
+    const height = previewWidth / 1.5;
+    globe.featured = { photo: feature.photo, show: ease(feature.show), slot: { x: view.cx + ball + previewGap, y: view.cy - height / 2, width: previewWidth, height } };
+  } else globe.featured = null;
 
   // The light on the ball leans a little towards the pointer.
   const lean = pointer.strength * 1.4;
@@ -830,7 +919,7 @@ function render(): void {
     width: 2 * mapWindow.halfWidth + 24,
     height: 2 * mapWindow.halfHeight + 24,
   };
-  const kept = [...textBoxes, ...(plateBox ? [plateBox] : []), ...(drum.show > 0.5 && drum.box ? [drum.box] : [])];
+  const kept = [...textBoxes, ...(plateBox ? [plateBox] : []), ...(drum.show > 0.5 ? drum.boxes : [])];
   const avoid = { circle: { x: view.cx, y: view.cy, radius: drawing * 1.25 }, boxes: kept };
   const map = mapViewAt(time, width, height, frame, planning);
   showWhere(stage.wide ? inMinutes(...onEarth(map.x, map.y)) : null, time);
@@ -867,13 +956,22 @@ function render(): void {
 
   if (scene.fade > 0) draw(ctx, scene, size);
   // The drum of names stands to the right of the globe, nearly as tall as the
-  // globe, and goes under the globe's previews where they meet.
+  // globe, and goes under the globe's previews where they meet. On a phone the names run along
+  // round a frame about the globe (or under it: see NAMES_STRIP).
   if (drum.show > 0) {
-    const where = { right: drumRight, y: view.cy, radius: Math.min(230, ball * 0.84), room: drumRight - (view.cx + ball + 20), wide: stage.wide };
     const turn = multiply(view.rot, globe.frame);
     const facing = (photo: number) => transform(turn, onGlobe(PHOTOS[photo].lat, PHOTOS[photo].lon))[2];
-    const chosen = globe.hover; // (pointed at by its name, or by its preview on the globe)
-    drawDrum(ctx, scene.plate, drum, where, facing, chosen, chosen >= 0 ? pinHead(view, globe, chosen) : null, time);
+    const chosen = holding() ? focus.photo : globe.hover; // (pointed at by its name, or by its preview on the globe; or in focus)
+    const pin = chosen >= 0 ? pinHead(view, globe, chosen) : null;
+    if (compact) {
+      const path: NamePath = NAMES_STRIP
+        ? { kind: 'strip', x: width / 2, y: view.cy + ball + 20, halfWidth: width / 2 - 12 }
+        : { kind: 'frame', left: 22, right: width - 22, top: view.cy - ball - PHONE.frame, bottom: view.cy + ball + PHONE.frame };
+      drawNamesAlong(ctx, scene.plate, drum, path, facing, chosen, pin, time);
+    } else {
+      const where = { right: drumRight, y: view.cy, radius: Math.min(230, ball * 0.84), room: drumRight - (view.cx + ball + 20), wide: stage.wide, mark: false };
+      drawDrum(ctx, scene.plate, drum, where, facing, chosen, pin, time);
+    }
   }
   if (globe.show > 0) drawGlobe(ctx, view, scene.plate, globe, pinRadius(size), light, mapWindow);
 }
@@ -947,8 +1045,8 @@ function resize(pixelRatio: number): void {
 }
 
 // --- Input ---------------------------------------------------------------------------------------
-// The page itself does not scroll. Scrolling, swiping across, the arrow and page keys, and the
-// scene markers all move between the scenes: up towards the map, down towards the graph.
+// The page itself does not scroll. Scrolling, the arrow and page keys, and the scene markers all
+// move between the scenes: up towards the map, down towards the graph.
 
 window.addEventListener('pointermove', (event) => {
   pointer.x = event.clientX;
@@ -984,7 +1082,7 @@ canvas.addEventListener('pointerdown', (event) => {
   dragged = false;
   if (inDrum(drum, event.clientX, event.clientY)) {
     // A press on the drum takes hold of it, to roll it round.
-    drumDrag = { id: event.pointerId, y: event.clientY, moved: 0 };
+    drumDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: 0 };
   } else if (inLens(event.clientX, event.clientY)) {
     // On the map, a press inside the lens takes hold of it.
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, at: event.timeStamp, moved: 0 };
@@ -994,12 +1092,12 @@ canvas.addEventListener('pointerdown', (event) => {
 });
 canvas.addEventListener('pointermove', (event) => {
   if (!drumDrag || event.pointerId !== drumDrag.id) return;
-  const dy = event.clientY - drumDrag.y;
-  drumDrag.y = event.clientY;
-  drumDrag.moved += Math.abs(dy);
+  const [dx, dy] = [event.clientX - drumDrag.x, event.clientY - drumDrag.y];
+  [drumDrag.x, drumDrag.y] = [event.clientX, event.clientY];
+  drumDrag.moved += Math.hypot(dx, dy);
   if (drumDrag.moved > 6) drumDragged = true; // (less than that is a click with an unsteady hand)
   if (drumDragged) {
-    drum.at -= dy / drum.pitch; // the names stay under the finger
+    rollDrum(drum, event.clientX, event.clientY, dx, dy); // the names stay under the finger
     if (pointer.touch) drumTouched = true;
   }
 });
@@ -1041,6 +1139,17 @@ function inLens(x: number, y: number): boolean {
 
 canvas.addEventListener('click', (event) => {
   if (drumDragged || dragged) return; // (the end of rolling the drum, or of dragging the map: not a click)
+  if (holding()) {
+    // The one preview is already large enough to see: one tap opens it. A tap on a name turns
+    // the globe to that place.
+    const preview = previewAt(event.clientX, event.clientY);
+    if (preview !== null) return openPhoto(PHOTOS[preview]);
+    const name = nameAt(drum, event.clientX, event.clientY);
+    if (name !== null) {
+      focus.photo = name;
+    }
+    return;
+  }
   const photo = previewAt(event.clientX, event.clientY) ?? nameAt(drum, event.clientX, event.clientY);
   if (pressedBy === 'touch') drumTouched = inDrum(drum, event.clientX, event.clientY);
   if (pressedBy === 'touch' && (photo === null || globe.grow[photo] < 0.9)) {
@@ -1068,6 +1177,7 @@ window.addEventListener(
       drum.at += Math.max(-3, Math.min(3, pixels / (2.5 * drum.pitch)));
       return;
     }
+    if (compact) return; // (laid out for a phone, only the scene word changes scene, as on a phone itself)
     if (performance.now() < restUntil) return;
     scrolled += event.deltaY;
     if (Math.abs(scrolled) < 60) return;
@@ -1080,20 +1190,8 @@ window.addEventListener(
   { passive: false },
 );
 
-// On a touch screen, swiping up and down is for reading (the text panel scrolls, if it needs to),
-// so the scenes are changed by swiping across instead: right to left to go on down the page (to
-// the graph), as if turning to the next page, and left to right to go back up (to the map).
-let touchStart: [number, number] = [0, 0];
-window.addEventListener('touchstart', (event) => {
-  touchStart = [event.touches[0].clientX, event.touches[0].clientY];
-  dragged = false;
-}, { passive: true });
-window.addEventListener('touchend', (event) => {
-  if (photoOpen() || drumDragged || dragged) return; // (rolling the drum, or dragging the map, is not a swipe)
-  const across = event.changedTouches[0].clientX - touchStart[0];
-  const down = event.changedTouches[0].clientY - touchStart[1];
-  if (Math.abs(across) > 50 && Math.abs(across) > 2 * Math.abs(down)) move(across < 0 ? 1 : -1);
-});
+// On a touch screen, swiping is for reading (the text panel scrolls, if it needs to) and for
+// rolling the drum of names: the scenes are changed only by the scene word.
 
 window.addEventListener('keydown', (event) => {
   if (photoOpen()) return;
@@ -1132,6 +1230,7 @@ document.body.classList.toggle('no-map', !MAP_SCENE);
 sceneButton?.setAttribute('aria-pressed', 'true');
 const textPanel = document.querySelector<HTMLElement>('.panel');
 if (textPanel) keepInside(textPanel);
-enter('toGlobe'); // the page opens on the globe, fading in with its pins rising
+enter('toGlobe'); // the page opens on the globe, fading in with its pins rising...
+view.rot = multiply(rotation(SPIN_AXIS, turnTowards(OPENING)), view.rot); // ...with Toronto towards us
 let lastFrame = performance.now();
 requestAnimationFrame(frame);

@@ -7,7 +7,9 @@
 //
 // On the turning globe every photograph has a pin, but only the major places have previews, each
 // just beyond its pin, on the side away from the middle of the globe: always in the same place
-// beside its pin, so nothing jostles as the globe turns.
+// beside its pin, so nothing jostles as the globe turns. On a small screen there is no room for
+// them: the globe holds still with one place towards us (see main.ts), and only that place has a
+// preview, always in the same spot beside the globe (see GlobeLayer.featured).
 //
 // The map is the globe turned to face the region, north up, and zoomed in until the region
 // fills the stage, showing through a window that opens from the globe's round outline into a
@@ -48,9 +50,9 @@ export const PHOTOS: Photo[] = [
   { file: 'letchworth-1', place: 'Letchworth State Park', year: '2023', lat: 42.58, lon: -78.05, region: 'america' },
   { file: 'beacon-1', place: 'Mt. Beacon', year: '2026', lat: 41.48, lon: -73.94, region: 'america' },
   { file: 'whiteface-1', place: 'Whiteface Mtn', year: '2026', lat: 44.37, lon: -73.91, region: 'america' },
-  { file: 'montreal-1', place: 'Montreal', year: '2023', lat: 45.5, lon: -73.57, major: true, region: 'america' },
+  { file: 'montreal-1', place: 'Montréal', year: '2023', lat: 45.5, lon: -73.57, major: true, region: 'america' },
   { file: 'huntington-1', place: 'Huntington Ravine', year: '2026', lat: 44.28, lon: -71.29, region: 'america' },
-  { file: 'quebec-1', place: 'Quebec City', year: '2021', lat: 46.81, lon: -71.21, region: 'america' },
+  { file: 'quebec-1', place: 'Québec City', year: '2021', lat: 46.81, lon: -71.21, region: 'america' },
   { file: 'acadia-1', place: 'Acadia', year: '2025', lat: 44.34, lon: -68.27, region: 'america' },
   { file: 'bonaventure-1', place: 'Île Bonaventure', year: '2022', lat: 48.5, lon: -64.16, region: 'america' },
   // South America
@@ -123,6 +125,10 @@ export interface GlobeLayer {
   hover: number; // the photograph whose preview the pointer is over (or that was tapped), or -1
   named: number; // the photograph chosen by its name (see names.ts), or -1: its preview grows to the left of its pin
   grow: Float32Array; // per photo, 0..1: how far its preview has grown, from being hovered over
+  // On a small screen, the one preview: the photograph of the place the globe has stopped at (or
+  // -1), fading in (0..1), always in the same place off the globe, with a hairline to its pin.
+  // While this is set, no other previews show on the turning globe.
+  featured: { photo: number; show: number; slot: { x: number; y: number; width: number; height: number } } | null;
 }
 
 /** The layer's state for the given number of photos, before the globe first shows. */
@@ -140,6 +146,7 @@ export function globeLayer(count: number, frame: Mat3): GlobeLayer {
     hover: -1,
     named: -1,
     grow: new Float32Array(count),
+    featured: null,
   };
 }
 
@@ -249,7 +256,7 @@ export function drawGlobe(
   const width = PREVIEW.width * fit;
   const height = PREVIEW.height * fit;
   const shown: { head: [number, number]; shade: Colour; show: number; box: Preview }[] = [];
-  if (globeShows > 0) {
+  if (globeShows > 0 && !globe.featured) {
     for (const { i, at, rise, head, shade } of pins) {
       if (!PHOTOS[i].major && globe.grow[i] === 0) continue;
       const show = rise * smoothstep(0.25, 0.55, at.facing) * globeShows * (PHOTOS[i].major ? 1 : ease(globe.grow[i]));
@@ -313,9 +320,18 @@ export function drawGlobe(
   }
   shown.sort((a, b) => globe.grow[a.box.photo] - globe.grow[b.box.photo]);
 
+  // On a small screen, the one preview, in its own place (see GlobeLayer.featured).
+  const featured = globe.featured && globe.featured.photo >= 0 && globeShows > 0 ? globe.featured : null;
+  const featuredPin = featured && pins.find((pin) => pin.i === featured.photo);
+  const featuredBox: Preview | null = featured && { photo: featured.photo, ...featured.slot };
+  const featuredShow = featured ? featured.show * globeShows * globe.show : 0;
+
   // The leaders first, then the pins, then the previews over them, each back to front: so that
   // no box hides where another's leader starts.
   for (const { head, show, box } of shown) drawLeader(ctx, plate, box, show, head);
+  if (featuredBox && featuredPin) {
+    drawLeader(ctx, plate, featuredBox, featuredShow * featuredPin.rise * smoothstep(0.1, 0.4, featuredPin.at.facing), featuredPin.head, true);
+  }
   for (const { at, rise, head, shade } of pins) {
     const [hx, hy] = head;
     const near = smoothstep(0, 0.35, at.facing);
@@ -335,7 +351,9 @@ export function drawGlobe(
     ctx.fill();
   }
   for (const { shade, show, box } of shown) drawPreview(ctx, plate, shade, PHOTOS[box.photo], box, show);
+  if (featuredBox && featuredShow > 0.01) drawPreview(ctx, plate, featuredPin?.shade ?? DAY, PHOTOS[featuredBox.photo], featuredBox, featuredShow);
   globe.previews = shown.map((pin) => pin.box);
+  if (featuredBox && featuredShow > 0.5) globe.previews.push(featuredBox);
   ctx.restore();
 
   // The map's lens: a hairline round it, as round a plate in an atlas, with a mark at each
@@ -473,10 +491,18 @@ function thumb(photo: Photo): HTMLImageElement | null {
 }
 
 /** The leader from a pin's head to the nearest point of its preview's frame. */
-function drawLeader(ctx: CanvasRenderingContext2D, plate: Plate, box: Preview, show: number, pin: [number, number]): void {
+function drawLeader(ctx: CanvasRenderingContext2D, plate: Plate, box: Preview, show: number, pin: [number, number], towardsMiddle = false): void {
   const x = box.x - 2.5;
   const y = box.y - 2.5;
-  const nearest = [Math.max(x, Math.min(x + box.width + 5, pin[0])), Math.max(y, Math.min(y + box.height + 5, pin[1]))];
+  let nearest = [Math.max(x, Math.min(x + box.width + 5, pin[0])), Math.max(y, Math.min(y + box.height + 5, pin[1]))];
+  if (towardsMiddle) {
+    // Aimed at the middle of the box, ending where it meets the frame.
+    const [cx, cy] = [box.x + box.width / 2, box.y + box.height / 2];
+    const [dx, dy] = [pin[0] - cx, pin[1] - cy];
+    const scale = Math.min((box.width / 2 + 2.5) / Math.max(Math.abs(dx), 1e-6), (box.height / 2 + 2.5) / Math.max(Math.abs(dy), 1e-6));
+    if (scale >= 1) return; // (the pin is under the box)
+    nearest = [cx + dx * scale, cy + dy * scale];
+  }
   ctx.strokeStyle = css(plate.line, 0.45 * show);
   ctx.lineWidth = 1;
   ctx.beginPath();

@@ -120,11 +120,15 @@ const stepNear = (path: [number, number][], summit: Summit) =>
  * How much room a summit's mark has at a point of the page (CSS pixels), with its name on the
  * given side: how far the mark is from the nearest obstacle or edge. Negative if it overlaps one.
  */
-function roomOn(side: Side, x: number, y: number, width: number, height: number, avoid: Obstacles): number {
+function roomOn(side: Side, x: number, y: number, width: number, height: number, avoid: Obstacles, whole = false): number {
   const [left, right] = side === 'right' ? [x - 6, x + LABEL_ROOM] : [x - LABEL_ROOM, x + 6];
   const [top, bottom] = [y - MARK_HALF_HEIGHT, y + MARK_HALF_HEIGHT];
   let room = Math.min(left, top, width - right, height - bottom);
-  room = Math.min(room, Math.hypot(x - avoid.circle.x, y - avoid.circle.y) - avoid.circle.radius);
+  // (Drawing a mark, from the nearest point of the whole of it, its name included: else a name
+  // can reach over the ball from a cross just clear of it. Planning the tour, from the cross.)
+  const { circle } = avoid;
+  const nearest = whole ? [Math.max(left, Math.min(right, circle.x)), Math.max(top, Math.min(bottom, circle.y))] : [x, y];
+  room = Math.min(room, Math.hypot(nearest[0] - circle.x, nearest[1] - circle.y) - circle.radius);
   for (const box of avoid.boxes) {
     room = Math.min(room, Math.max(box.x - right, left - box.x - box.width, box.y - bottom, top - box.y - box.height));
   }
@@ -422,9 +426,9 @@ export function drawSummits(
     const [x, y] = onPage(view, summit.x, summit.y, width, height);
     let side = sides.get(summit.name) ?? 'right';
     const other: Side = side === 'right' ? 'left' : 'right';
-    if (roomOn(other, x, y, width, height, avoid) > roomOn(side, x, y, width, height, avoid) + 20) side = other;
+    if (roomOn(other, x, y, width, height, avoid, true) > roomOn(side, x, y, width, height, avoid, true) + 20) side = other;
     sides.set(summit.name, side);
-    const alpha = show * smoothstep(0, 30, roomOn(side, x, y, width, height, avoid));
+    const alpha = show * smoothstep(0, 30, roomOn(side, x, y, width, height, avoid, true));
     if (alpha < 0.01) continue;
     const mark = markFor(summit, side, ink, paper, ctx.getTransform().a);
     ctx.globalAlpha = alpha;

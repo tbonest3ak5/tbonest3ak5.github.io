@@ -9,6 +9,7 @@
   --accent: rgb(96, 142, 255);
   --mono: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
   --small: 500 10.5px/1 var(--mono);
+  --lede-gap: clamp(16px, 3vh, 28px); /* under the introduction (the contact line is tucked up into it) */
   --edge: clamp(16px, 3.6vmin, 36px); /* how far everything keeps from the edge of the page */
   --fade: 0.7s ease;
 }
@@ -66,7 +67,7 @@ h1 {
 }
 
 .lede {
-  margin: 0 0 clamp(16px, 3vh, 28px);
+  margin: 0 0 var(--lede-gap);
   max-width: 34ch;
   opacity: 0.75;
 }
@@ -201,12 +202,20 @@ h1 {
   color: var(--line);
 }
 
+/* On a touch screen there is no pointing at a row to bring its details up, so they are set a
+   little brighter to begin with (though not as bright as a row pointed at). */
+@media (hover: none) {
+  .job {
+    opacity: 0.8;
+  }
+}
+
 /* Where to find me: one quiet line of links under the introduction. */
 .contact {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 0;
-  margin: calc(-1 * clamp(16px, 3vh, 28px) + 8px) 0 clamp(16px, 3vh, 28px); /* tucked up under the lede */
+  margin: calc(8px - var(--lede-gap)) 0 clamp(16px, 3vh, 28px); /* tucked up under the lede, 8px below it */
   font-size: 12px;
 }
 
@@ -367,8 +376,8 @@ body[data-chapter='map'] #chapters button::after {
   transform-origin: right;
 }
 
-/* The arrows under the index of views (on a wide screen; on a phone the scenes are swiped
-   across), each drifting gently along the way it points: up the page towards the map, and
+/* The arrows under the index of views (on a wide screen; on a phone the scene word is pressed
+   instead), each drifting gently along the way it points: up the page towards the map, and
    down it towards the graphs. The map has only the arrow down, the graphs only the arrow up, and
    the globe, between them, both. The index is five lines of 22.5px (6px above and below each
    10.5px line), under the scene word. */
@@ -484,8 +493,8 @@ body[data-chapter='graph'] #down {
 }
 
 /* Below the ball on a tall screen, the text is set a little tighter to fit. */
-body:not(.wide) .lede {
-  margin-bottom: 16px;
+body:not(.wide) {
+  --lede-gap: 16px;
 }
 
 body:not(.wide) .entries a {
