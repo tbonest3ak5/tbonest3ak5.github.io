@@ -263,15 +263,19 @@ body:not([data-chapter='graph']) #modes {
   transition: opacity 0.9s ease;
 }
 
-/* After each name, a rule that lengthens and takes the accent for the current view. */
+/* After each name, a rule that lengthens and takes the accent for the current view. (It grows by
+   scaling, not by its width, so the index never changes size: the map's tour behind is planned
+   around the text, and is worked out again whenever any of it does.) */
 #modes li::after {
   content: '';
   align-self: center;
-  width: 0;
+  width: 36px;
   height: 1px;
   margin-left: 12px;
   background: var(--accent);
-  transition: width 0.9s ease;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.9s ease;
 }
 
 #modes li.current {
@@ -279,7 +283,7 @@ body:not([data-chapter='graph']) #modes {
 }
 
 #modes li.current::after {
-  width: 36px;
+  transform: scaleX(1);
 }
 
 /* --- The scene word -------------------------------------------------------------------------- */
@@ -360,6 +364,7 @@ body[data-chapter='map'] #chapters button::after {
 .wide #modes li::after {
   margin-left: 0;
   margin-right: 12px;
+  transform-origin: right;
 }
 
 /* The arrows under the index of views (on a wide screen; on a phone the scenes are swiped

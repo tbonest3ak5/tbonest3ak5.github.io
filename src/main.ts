@@ -90,11 +90,12 @@ const CYCLE: Phase[] = [
   'sphere', 'toColours', 'colours', 'fromColours',
   'sphere', 'toTree', 'tree', 'fromTree',
 ];
+// (The plain sphere between the views is kept short, so that the cycle is mostly the views themselves.)
 const SECONDS: Record<Phase, number> = {
-  sphere: 6, choose: 2.8, unfold: 3.8, planar: 7, fold: 3.4,
-  toDual: 3.2, dual: 7, fromDual: 3.2,
-  toColours: 3, colours: 7, fromColours: 2.6,
-  toTree: 7, tree: 6, fromTree: 2.6,
+  sphere: 2.5, choose: 2.8, unfold: 3.8, planar: 7, fold: 3.4,
+  toDual: 3.2, dual: 5.6, fromDual: 3.2,
+  toColours: 3, colours: 5.6, fromColours: 2.6,
+  toTree: 7, tree: 4.8, fromTree: 2.6,
   toGlobe: 2.8, globe: Infinity, fromGlobe: 2.2,
   toMap: 1.6, map: Infinity, fromMap: 1.2,
 };
