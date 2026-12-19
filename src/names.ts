@@ -15,7 +15,7 @@
 // a place's name is not exactly in the middle of the drum as the place faces us; the drum is
 // set so that, over all the places, it is as near to that as it can be.
 
-import { type Plate, css } from './plates';
+import { type Plate, css, mix } from './plates';
 import { PHOTOS } from './globe';
 import { lerp, smoothstep } from './vec';
 
@@ -333,7 +333,8 @@ export function drawNamesAlong(
     if (Math.abs(d) - w / 2 > reach) continue;
     const lit = smoothstep(0, 0.5, facing(photo));
     const isChosen = photo === chosen;
-    const ink = css(isChosen ? plate.accent : plate.line);
+    // (The one chosen in the accent, lifted a touch towards white so that it stands out more.)
+    const ink = css(isChosen ? mix(plate.accent, [255, 255, 255], 0.15) : plate.line);
     const strength = (isChosen ? 1 : lerp(0.3, 0.95, lit)) * drum.show;
 
     if (!frame) {

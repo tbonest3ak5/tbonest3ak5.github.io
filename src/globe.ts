@@ -166,7 +166,7 @@ const TITLE_FONT = '500 11.5px ui-monospace, "Cascadia Mono", "SF Mono", Menlo, 
 // globe, pale moonlight on the night side, and between the two across the dusk.
 const DAY: Colour = [255, 206, 138];
 const NIGHT: Colour = [146, 170, 255];
-const SHADES = 8; // steps between them, so that each preview's halftone can be made once and kept
+const SHADES = 8; // steps between them
 
 // Lines of latitude and meridians every 30 degrees, each as points every 3 degrees; and, on the
 // map, every 10 degrees as well.
@@ -319,12 +319,17 @@ export function drawGlobe(
     item.box = { photo: item.box.photo, x: cx - w / 2, y: cy - h / 2, width: w, height: h };
   }
   shown.sort((a, b) => globe.grow[a.box.photo] - globe.grow[b.box.photo]);
+  // (Each only once its picture has loaded.)
+  for (let k = shown.length - 1; k >= 0; k--) {
+    shown[k].show *= thumbReady(PHOTOS[shown[k].box.photo]);
+    if (shown[k].show <= 0) shown.splice(k, 1);
+  }
 
   // On a small screen, the one preview, in its own place (see GlobeLayer.featured).
   const featured = globe.featured && globe.featured.photo >= 0 && globeShows > 0 ? globe.featured : null;
   const featuredPin = featured && pins.find((pin) => pin.i === featured.photo);
   const featuredBox: Preview | null = featured && { photo: featured.photo, ...featured.slot };
-  const featuredShow = featured ? featured.show * globeShows * globe.show : 0;
+  const featuredShow = featured ? featured.show * globeShows * globe.show * thumbReady(PHOTOS[featured.photo]) : 0;
 
   // The leaders first, then the pins, then the previews over them, each back to front: so that
   // no box hides where another's leader starts.
@@ -350,8 +355,8 @@ export function drawGlobe(
     ctx.fillStyle = css(shade, near);
     ctx.fill();
   }
-  for (const { shade, show, box } of shown) drawPreview(ctx, plate, shade, PHOTOS[box.photo], box, show);
-  if (featuredBox && featuredShow > 0.01) drawPreview(ctx, plate, featuredPin?.shade ?? DAY, PHOTOS[featuredBox.photo], featuredBox, featuredShow);
+  for (const { show, box } of shown) drawPreview(ctx, plate, PHOTOS[box.photo], box, show);
+  if (featuredBox && featuredShow > 0.01) drawPreview(ctx, plate, PHOTOS[featuredBox.photo], featuredBox, featuredShow);
   globe.previews = shown.map((pin) => pin.box);
   if (featuredBox && featuredShow > 0.5) globe.previews.push(featuredBox);
   ctx.restore();
@@ -477,17 +482,34 @@ function layOutMap(
   return result;
 }
 
-// The thumbnails, each loaded the first time its preview is wanted.
-const thumbs = new Map<string, HTMLImageElement>();
-function thumb(photo: Photo): HTMLImageElement | null {
-  let image = thumbs.get(photo.file);
-  if (!image) {
-    image = new Image();
+// The thumbnails: all fetched just after the page first shows (see preloadThumbs), or else the
+// first time a preview is wanted. A preview is not shown at all until its picture is there, and
+// then fades in.
+const THUMB_FADE = 250; // ms
+const thumbs = new Map<string, { image: HTMLImageElement; at: number | null }>();
+function thumbOf(photo: Photo): { image: HTMLImageElement; at: number | null } {
+  let thumb = thumbs.get(photo.file);
+  if (!thumb) {
+    const image = new Image();
+    const loaded: { image: HTMLImageElement; at: number | null } = { image, at: null };
     image.decoding = 'async';
+    image.onload = () => (loaded.at = performance.now());
     image.src = `${import.meta.env.BASE_URL}photos/${photo.file}-thumb.webp`;
-    thumbs.set(photo.file, image);
+    thumbs.set(photo.file, loaded);
+    thumb = loaded;
   }
-  return image.complete && image.naturalWidth > 0 ? image : null;
+  return thumb;
+}
+
+/** How far a preview's picture has come in: 0 until it has loaded, then up to 1. */
+function thumbReady(photo: Photo): number {
+  const { at } = thumbOf(photo);
+  return at === null ? 0 : Math.min(1, (performance.now() - at) / THUMB_FADE);
+}
+
+/** Fetch every thumbnail now, so that each is there before its preview is wanted. */
+export function preloadThumbs(): void {
+  for (const photo of PHOTOS) thumbOf(photo);
 }
 
 /** The leader from a pin's head to the nearest point of its preview's frame. */
@@ -511,52 +533,13 @@ function drawLeader(ctx: CanvasRenderingContext2D, plate: Plate, box: Preview, s
   ctx.stroke();
 }
 
-/**
- * A preview: the photograph, small, with a hairline frame. Until the picture has loaded, a
- * little halftone print in its pin's colour stands in for it.
- */
-function drawPreview(ctx: CanvasRenderingContext2D, plate: Plate, ink: Colour, photo: Photo, box: Preview, show: number): void {
+/** A preview: the photograph, small, with a hairline frame (drawn once its picture has loaded). */
+function drawPreview(ctx: CanvasRenderingContext2D, plate: Plate, photo: Photo, box: Preview, show: number): void {
   const { x, y, width, height } = box;
   ctx.globalAlpha = show;
-  const image = thumb(photo);
-  if (image) {
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(image, x, y, width, height);
-  } else {
-    ctx.fillStyle = css(plate.inks[1]);
-    ctx.fillRect(x, y, width, height);
-    ctx.fillStyle = dots(ctx, ink);
-    ctx.fillRect(x, y, width, height);
-  }
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(thumbOf(photo).image, x, y, width, height);
   ctx.strokeStyle = css(plate.line, 0.55);
   ctx.strokeRect(x - 2.5, y - 2.5, width + 5, height + 5);
   ctx.globalAlpha = 1;
-}
-
-const dotCache = new Map<string, CanvasPattern>(); // one per shade of pin
-
-/** A fine halftone of the given ink, fading from full on one side to nothing on the other. */
-function dots(ctx: CanvasRenderingContext2D, ink: Colour): CanvasPattern {
-  const pixelRatio = ctx.getTransform().a;
-  const key = `${pixelRatio} ${css(ink)}`;
-  const kept = dotCache.get(key);
-  if (kept) return kept;
-  if (dotCache.size > 4 * (SHADES + 1)) dotCache.clear(); // (the screen's pixel ratio changed)
-  const pitch = Math.round(3.5 * pixelRatio);
-  const tile = document.createElement('canvas');
-  tile.width = tile.height = pitch * 16;
-  const tileCtx = tile.getContext('2d')!;
-  tileCtx.fillStyle = css(ink);
-  for (let row = 0; row < 16; row++) {
-    for (let col = 0; col < 16; col++) {
-      const tone = 0.15 + 0.7 * ((col + row) / 30); // a diagonal ramp, as a stand-in for a picture
-      tileCtx.beginPath();
-      tileCtx.arc((col + 0.5) * pitch, (row + 0.5) * pitch, Math.sqrt(tone / Math.PI) * pitch, 0, TAU);
-      tileCtx.fill();
-    }
-  }
-  const pattern = ctx.createPattern(tile, 'repeat')!;
-  pattern.setTransform(new DOMMatrix().scaleSelf(1 / pixelRatio));
-  dotCache.set(key, pattern);
-  return pattern;
 }

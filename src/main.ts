@@ -57,7 +57,7 @@ import { dualEdge } from './dual';
 import { fourColour } from './colouring';
 import { type Layout, layOut } from './layout';
 import { type Scene, draw } from './render';
-import { type GlobeLayer, LENS_BOUNDS, PHOTOS, drawGlobe, facingPlace, globeLayer, onGlobe, pinHead } from './globe';
+import { type GlobeLayer, LENS_BOUNDS, PHOTOS, drawGlobe, facingPlace, globeLayer, onGlobe, pinHead, preloadThumbs } from './globe';
 import { type NamePath, DRUM_ROOM, drawDrum, drawNamesAlong, inDrum, middleRow, nameAt, newDrum, rollDrum, roundDrum, rowFacing, rowOf } from './names';
 import { type Window, createBackdrop } from './backdrop';
 import { openPhoto, photoOpen } from './lightbox';
@@ -262,7 +262,7 @@ const texts = [...document.querySelectorAll<HTMLElement>('.panel, #modes, #chapt
 // On a phone: the preview's width and the gap before it, as shares of the globe's radius (as they
 // look on a phone the size of an iPhone 14); how far the frame of names stands out from the globe,
 // and the room kept clear above and below it (CSS pixels).
-const PHONE = { preview: 1.6, gap: 0.26, frame: 24, clear: 10 };
+const PHONE = { preview: 1.76, gap: 0.26, frame: 24, clear: 10 };
 
 /**
  * On a phone, the room for the globe and its frame of names: the height of its middle, and the
@@ -851,14 +851,18 @@ function reveal(): void {
   document.body.classList.add('ready');
   const loading = document.getElementById('loading');
   setTimeout(() => loading?.remove(), 1000);
+  // Then, with the page up, fetch the photographs' thumbnails, so each is there before its preview is wanted.
+  setTimeout(preloadThumbs, 300);
 }
 
 let mapShow = 0; // how far the map behind everything has faded in, as the backdrop last drew it
 let lastMap: unknown = null; // the view of the map last drawn, and what it kept clear of (for looking at in development)
 
 function render(): void {
+  // The drawing over the backdrop (names, pins, previews, the graph) is sharp on even the finest
+  // screens; the backdrop itself, much the heavier to draw, stops at twice the page's pixels.
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-  resize(pixelRatio);
+  resize(Math.min(window.devicePixelRatio || 1, 3));
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   const stage = stageFor(width, height);
@@ -888,8 +892,9 @@ function render(): void {
   // On a phone the names run under the globe instead, and the one preview stands beside it, on
   // the right: the globe and the preview are centred across the page together.
   // (Both in proportion to the globe, so that they look the same on every phone.)
-  const previewWidth = ball * PHONE.preview;
   const previewGap = ball * PHONE.gap;
+  // (...though never so wide that it would run into the frame of names on a narrow phone.)
+  const previewWidth = Math.min(ball * PHONE.preview, width - 2 * 34 - 2 * ball - previewGap);
   if (compact) view.cx = Math.max((width - (2 * ball + previewGap + previewWidth)) / 2 + ball, Math.max(ball, lerp(SPHERE_SIZE, FLAT_SIZE, view.unfold) * size) + 14);
   else view.cx -= Math.max(0, Math.min(short, spare));
   const mapWindow = globe.map > 0 ? zoomIntoMap(stage, width, height) : null;
