@@ -12,7 +12,8 @@ Every output is rotated upright, converted to sRGB, and saved with no metadata a
 files record where each photo was taken (GPS), the camera's serial number and more. Images whose
 outputs are already newer than the original are skipped, so run it again after adding photos.
 
-    python scripts/photos.py            (needs Pillow: python -m pip install pillow)
+    python scripts/photos.py            (needs Pillow, and pillow-heif for iPhone .heic photos:
+                                         python -m pip install pillow pillow-heif)
     python scripts/photos.py --force    redo every image
 """
 
@@ -21,6 +22,14 @@ import sys
 from pathlib import Path
 
 from PIL import Image, ImageCms, ImageOps
+
+try:  # iPhones save HEIC, which Pillow can only read with this plugin
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+    HEIF = {".heic", ".heif"}
+except ImportError:
+    HEIF = set()
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "photos-original"
@@ -31,7 +40,7 @@ FULL = [("", 2400), ("-1200", 1200)]
 THUMB = ("-thumb", (240, 160))  # the globe's preview boxes are 3:2, 72 x 48 CSS px at most
 QUALITY = {"full": 82, "thumb": 80}
 
-INPUTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
+INPUTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"} | HEIF
 SRGB = ImageCms.createProfile("sRGB")
 
 # Pillow refuses very large images as a guard against malicious files; these are our own photos,
@@ -103,7 +112,8 @@ def main() -> None:
 
     others = [p.name for p in SOURCE.iterdir() if p.is_file() and p.suffix.lower() not in INPUTS]
     if others:
-        print(f"Not read (export them as JPEG first): {', '.join(others)}")
+        hint = "install pillow-heif for .heic, or " if not HEIF else ""
+        print(f"Not read ({hint}export them as JPEG first): {', '.join(others)}")
     print(f"{done} processed, {skipped} already up to date.")
 
 
