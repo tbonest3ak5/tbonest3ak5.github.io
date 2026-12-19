@@ -169,16 +169,6 @@ export function drawDrum(
     ctx.globalAlpha = isChosen ? seen : lerp(0.26, 0.95, lit) * seen;
     ctx.drawImage(image, edge + PAD - w, y - (h * flat) / 2, w, h * flat);
     ctx.globalAlpha = 1;
-    ctx.save();
-    ctx.translate(0, y);
-    ctx.scale(1, flat);
-    const left = edge - width[photo];
-    if (isChosen && PHOTOS[photo].year) {
-      // (The chosen place's year goes before its name.)
-      ctx.fillStyle = css(plate.line, 0.6 * seen);
-      ctx.fillText(PHOTOS[photo].year!, left - 12, 0);
-    }
-    ctx.restore();
     drum.rows.push({ photo, y, half: (drum.pitch * flat) / 2, left: edge - width[photo], seen });
   }
   drum.box = { x: edge - Math.max(...width) - 14, y: middle - reach - 6, width: right + 14 - (edge - Math.max(...width) - 14), height: 2 * reach + 12 };
