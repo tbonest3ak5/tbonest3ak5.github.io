@@ -58,9 +58,9 @@ import { fourColour } from './colouring';
 import { type Layout, layOut } from './layout';
 import { type Scene, draw } from './render';
 import { type GlobeLayer, LENS_BOUNDS, PHOTOS, drawGlobe, facingPlace, globeLayer, onGlobe, pinHead, preloadThumbs } from './globe';
-import { type NamePath, DRUM_ROOM, drawDrum, drawNamesAlong, inDrum, middleRow, nameAt, newDrum, rollDrum, roundDrum, rowFacing, rowOf } from './names';
+import { type NamePath, DRUM_ROOM, drawDrum, drawNamesAlong, inDrum, middleRow, nameAt, newDrum, rollDrum, roundDrum, WEST_TO_EAST, rowFacing, rowOf } from './names';
 import { type Window, createBackdrop } from './backdrop';
-import { openPhoto, photoOpen } from './lightbox';
+import { onSwipe, openPhoto, photoOpen, preloadPhoto } from './lightbox';
 import { spanningTree } from './tree';
 import { drawSummits, mapViewAt } from './terrain';
 import { inMinutes, onEarth } from './coordinates';
@@ -1148,7 +1148,7 @@ canvas.addEventListener('click', (event) => {
     // The one preview is already large enough to see: one tap opens it. A tap on a name turns
     // the globe to that place.
     const preview = previewAt(event.clientX, event.clientY);
-    if (preview !== null) return openPhoto(PHOTOS[preview]);
+    if (preview !== null) return openHeld(preview);
     const name = nameAt(drum, event.clientX, event.clientY);
     if (name !== null) {
       focus.photo = name;
@@ -1161,8 +1161,27 @@ canvas.addEventListener('click', (event) => {
     globe.hover = photo ?? -1;
     return;
   }
-  if (photo !== null) openPhoto(PHOTOS[photo]);
+  if (photo !== null) {
+    onSwipe(null);
+    openPhoto(PHOTOS[photo]);
+  }
 });
+/**
+ * On a phone, open the photograph of the place the globe is holding: then a swipe across it goes
+ * on to the next place round the names (or back), and the globe, the names and the preview behind
+ * follow, while the photograph stays open.
+ */
+function openHeld(photo: number, from: 1 | -1 | 0 = 0): void {
+  focus.photo = photo;
+  openPhoto(PHOTOS[photo], from);
+  onSwipe((step) => {
+    if (!holding()) return;
+    openHeld(WEST_TO_EAST[(rowOf(focus.photo) + step + PHOTOS.length) % PHOTOS.length], step);
+  });
+  // (The ones either side, fetched now, so that a swipe finds them there.)
+  for (const step of [1, -1]) preloadPhoto(PHOTOS[WEST_TO_EAST[(rowOf(photo) + step + PHOTOS.length) % PHOTOS.length]]);
+}
+
 document.documentElement.addEventListener('pointerleave', () => {
   pointer.active = false;
   globe.hover = -1;

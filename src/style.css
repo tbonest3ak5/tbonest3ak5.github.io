@@ -681,6 +681,7 @@ body:not(.wide) #modes li.current::after {
   opacity: 0;
   cursor: zoom-out;
   outline: none;
+  touch-action: none; /* (a swipe across goes to the next photograph: see lightbox.ts) */
   transition: opacity 0.3s ease;
 }
 
@@ -699,7 +700,7 @@ body:not(.wide) #modes li.current::after {
   gap: 14px;
   margin: 0;
   opacity: 0;
-  translate: 0 6px;
+  translate: var(--enter, 0) 6px; /* (swiped to, it comes in from the side) */
   transition:
     opacity 0.4s ease,
     translate 0.4s ease;
