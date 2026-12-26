@@ -14,6 +14,14 @@
   --fade: 0.7s ease;
 }
 
+/* Phones' browsers enlarge small type in wide blocks of text, to make it readable on pages laid
+   out for desktops - this one is laid out for phones, and its smallest type, the map's legend, came
+   out much too large on some of them. So the type is set at the sizes given here. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 html,
 body {
   margin: 0;

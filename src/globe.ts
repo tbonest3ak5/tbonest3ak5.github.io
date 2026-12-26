@@ -129,6 +129,10 @@ export interface GlobeLayer {
   // -1), fading in (0..1), always in the same place off the globe, with a hairline to its pin.
   // While this is set, no other previews show on the turning globe.
   featured: { photo: number; show: number; slot: { x: number; y: number; width: number; height: number } } | null;
+  // On a large touch screen the globe holds still at one place too (see main.ts), but there is
+  // room for that place's preview beside its pin, grown: this is that place, and the only one
+  // with a preview then (or -1, for the major places' previews as usual).
+  only: number;
 }
 
 /** The layer's state for the given number of photos, before the globe first shows. */
@@ -147,6 +151,7 @@ export function globeLayer(count: number, frame: Mat3): GlobeLayer {
     named: -1,
     grow: new Float32Array(count),
     featured: null,
+    only: -1,
   };
 }
 
@@ -258,8 +263,9 @@ export function drawGlobe(
   const shown: { head: [number, number]; shade: Colour; show: number; box: Preview }[] = [];
   if (globeShows > 0 && !globe.featured) {
     for (const { i, at, rise, head, shade } of pins) {
-      if (!PHOTOS[i].major && globe.grow[i] === 0) continue;
-      const show = rise * smoothstep(0.25, 0.55, at.facing) * globeShows * (PHOTOS[i].major ? 1 : ease(globe.grow[i]));
+      const major = PHOTOS[i].major && globe.only < 0;
+      if (globe.only >= 0 ? i !== globe.only : !major && globe.grow[i] === 0) continue;
+      const show = rise * smoothstep(0.25, 0.55, at.facing) * globeShows * (major ? 1 : ease(globe.grow[i]));
       if (show < 0.02) continue;
       const away = Math.atan2(head[1] - view.cy, head[0] - view.cx);
       const grow = 0.75 + 0.25 * show;
